@@ -570,3 +570,83 @@ describe('issue #89: prevent JPEG-to-PNG format inflation and size regression', 
     await server.close()
   })
 })
+
+describe('browser Accept matrix and transparent contain padding', () => {
+  it('negotiates expected formats for real browser Accept headers', async () => {
+    const server = fastify()
+    server.register(fastifyModernImages)
+    server.register(fastifyStatic, {
+      root: path.join(__dirname, '../example/public'),
+      prefix: '/',
+    })
+    await server.ready()
+
+    const cases = [
+      {
+        name: 'Chrome',
+        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+        expectedType: 'image/avif',
+      },
+      {
+        name: 'Firefox',
+        accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
+        expectedType: 'image/avif',
+      },
+      {
+        name: 'Safari (WebP)',
+        accept: 'image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
+        expectedType: 'image/webp',
+      },
+      {
+        name: 'Wildcard client (*/*)',
+        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        expectedType: 'image/avif',
+      },
+      {
+        name: 'Legacy IE (JPEG only)',
+        accept: 'image/jpeg, application/x-ms-application, image/gif, image/pjpeg',
+        expectedType: 'image/jpeg',
+      },
+    ]
+
+    for (const testCase of cases) {
+      const res = await server.inject({
+        method: 'GET',
+        url: '/test.jpg',
+        headers: { accept: testCase.accept },
+      })
+      expect(res.statusCode, testCase.name).toBe(200)
+      expect(res.headers['content-type'], testCase.name).toBe(testCase.expectedType)
+      expect(res.headers.vary, testCase.name).toContain('Accept')
+    }
+
+    await server.close()
+  })
+
+  it('preserves transparent padding pixels for fit=contain&background=transparent', async () => {
+    const server = fastify()
+    server.register(fastifyModernImages)
+    server.register(fastifyStatic, {
+      root: path.join(__dirname, '../example/public'),
+      prefix: '/',
+    })
+    await server.ready()
+
+    const res = await server.inject({
+      method: 'GET',
+      url: '/test-alpha.png?width=120&height=60&fit=contain&background=transparent',
+      headers: { accept: 'image/webp' },
+    })
+
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['content-type']).toBe('image/webp')
+    const meta = await sharp(res.rawPayload).metadata()
+    expect(meta.width).toBe(120)
+    expect(meta.height).toBe(60)
+    expect(meta.hasAlpha).toBe(true)
+    const { data } = await sharp(res.rawPayload).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    expect(data[3]).toBe(0)
+
+    await server.close()
+  })
+})

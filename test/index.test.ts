@@ -1,23 +1,14 @@
 import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import sharp from 'sharp'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defaults } from '../src/config'
 import fastifyModernImages from '../src/index'
 import * as rembg from '../src/providers/rembg'
-
-const mockSharpInstance = {
-  trim: vi.fn().mockReturnThis(),
-  metadata: vi.fn(),
-  autoOrient: vi.fn().mockReturnThis(),
-  rotate: vi.fn().mockReturnThis(),
-  resize: vi.fn().mockReturnThis(),
-  flatten: vi.fn().mockReturnThis(),
-  toFormat: vi.fn(),
-}
-
-vi.mock('sharp', () => ({
-  default: vi.fn(() => mockSharpInstance),
-}))
+import { respond } from '../src/response'
+import * as transformModule from '../src/transform'
+import { normalizeTransformParams } from '../src/validation'
 
 type OnSendHook = (request: any, reply: any, payload: unknown) => Promise<unknown>
 
@@ -64,13 +55,60 @@ function createReply(contentType = 'image/jpeg') {
   }
 }
 
+let sampleJpeg: Buffer
+let sampleAlphaPng: Buffer
+let sampleBorderedPng: Buffer
+
+beforeAll(async () => {
+  // Noisy 80x40 JPEG so WebP conversion reliably compresses smaller than input
+  const rawRgb = Buffer.alloc(80 * 40 * 3)
+  for (let i = 0; i < rawRgb.length; i += 3) {
+    rawRgb[i] = (i * 17) % 256
+    rawRgb[i + 1] = (i * 31) % 256
+    rawRgb[i + 2] = (i * 47) % 256
+  }
+  sampleJpeg = await sharp(rawRgb, {
+    raw: { width: 80, height: 40, channels: 3 },
+  })
+    .jpeg({ quality: 95 })
+    .toBuffer()
+
+  sampleAlphaPng = await sharp({
+    create: {
+      width: 40,
+      height: 20,
+      channels: 4,
+      background: { r: 20, g: 120, b: 220, alpha: 0.5 },
+    },
+  }).png().toBuffer()
+
+  const redCenter = await sharp({
+    create: {
+      width: 20,
+      height: 20,
+      channels: 4,
+      background: { r: 255, g: 0, b: 0, alpha: 1 },
+    },
+  }).png().toBuffer()
+
+  sampleBorderedPng = await sharp({
+    create: {
+      width: 40,
+      height: 40,
+      channels: 4,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    },
+  })
+    .composite([
+      { input: redCenter, left: 10, top: 10 },
+    ])
+    .png()
+    .toBuffer()
+})
+
 describe('fastifyModernImages unit tests - passthrough and input', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
-    mockSharpInstance.metadata.mockResolvedValue({ hasAlpha: false })
-    mockSharpInstance.toFormat.mockReturnValue({
-      toBuffer: vi.fn().mockResolvedValue(Buffer.from('encoded')),
-    })
+    vi.restoreAllMocks()
   })
 
   it('passes through when url does not match regex', async () => {
@@ -88,29 +126,33 @@ describe('fastifyModernImages unit tests - passthrough and input', () => {
     expect(result).toBe('hello')
   })
 
-  it('reads stream payloads into a buffer', async () => {
+  it('reads stream payloads into a buffer and encodes output', async () => {
     const onSend = await registerPlugin()
+    const mid = Math.floor(sampleJpeg.length / 2)
     const stream = Readable.from([
-      Buffer.from('chunk-1'),
-      Buffer.from('chunk-2'),
+      sampleJpeg.subarray(0, mid),
+      sampleJpeg.subarray(mid),
     ])
-    const result = await onSend(createRequest(), createReply(), stream)
-    expect(result).toEqual(Buffer.from('encoded'))
+    const result = await onSend(createRequest(), createReply(), stream) as Buffer
+    expect(Buffer.isBuffer(result)).toBe(true)
+    const meta = await sharp(result).metadata()
+    expect(meta.format).toBe('webp')
+    expect(meta.width).toBe(80)
+    expect(meta.height).toBe(40)
   })
 
   it('ignores ai/a query when rembg is disabled by default', async () => {
-    const spy = vi.spyOn(rembg, 'removeBackground').mockResolvedValue(Buffer.from('no-bg'))
+    const spy = vi.spyOn(rembg, 'removeBackground').mockResolvedValue(sampleAlphaPng)
     const onSend = await registerPlugin()
 
     await onSend(createRequest({
       query: { ai: 'u2net' },
-    }), createReply(), Buffer.from('raw'))
+    }), createReply(), sampleJpeg)
     expect(spy).not.toHaveBeenCalled()
-    spy.mockRestore()
   })
 
   it('calls removeBackground with default and custom model when rembg is enabled and ai/a query is set', async () => {
-    const spy = vi.spyOn(rembg, 'removeBackground').mockResolvedValue(Buffer.from('no-bg'))
+    const spy = vi.spyOn(rembg, 'removeBackground').mockResolvedValue(sampleAlphaPng)
     const onSend = await registerPlugin({
       rembg: {
         enabled: true,
@@ -119,39 +161,38 @@ describe('fastifyModernImages unit tests - passthrough and input', () => {
       },
     })
 
-    await onSend(createRequest({
+    const resDefault = await onSend(createRequest({
       query: { ai: '' },
-    }), createReply(), Buffer.from('raw'))
-    expect(spy).toHaveBeenCalledWith(Buffer.from('raw'), 'u2net', expect.objectContaining({
+    }), createReply(), sampleJpeg) as Buffer
+    expect(spy).toHaveBeenCalledWith(sampleJpeg, 'u2net', expect.objectContaining({
       allowedModels: ['u2net', 'isnet'],
       timeoutMs: 30_000,
       concurrency: 2,
       maxQueueSize: 16,
     }))
+    expect((await sharp(resDefault).metadata()).format).toBe('webp')
 
     await onSend(createRequest({
       query: { a: 'isnet' },
-    }), createReply(), Buffer.from('raw'))
-    expect(spy).toHaveBeenCalledWith(Buffer.from('raw'), 'isnet', expect.objectContaining({
+    }), createReply(), sampleJpeg)
+    expect(spy).toHaveBeenCalledWith(sampleJpeg, 'isnet', expect.objectContaining({
       allowedModels: ['u2net', 'isnet'],
       timeoutMs: 30_000,
       concurrency: 2,
       maxQueueSize: 16,
     }))
-    spy.mockRestore()
   })
 
   it('defaults rembg.allowedModels to [model] and rejects unlisted models', async () => {
     const onSend = await registerPlugin({
       rembg: { enabled: true, model: 'u2net' },
     })
-    const input = Buffer.from('original-image')
     const request = createRequest({
       query: { ai: 'isnet' },
     })
-    const result = await onSend(request, createReply(), input)
+    const result = await onSend(request, createReply(), sampleJpeg)
 
-    expect(result).toBe(input)
+    expect(result).toBe(sampleJpeg)
     expect(request.log.error).toHaveBeenCalledWith(
       expect.objectContaining({
         message: 'rembg model "isnet" is not in allowedModels',
@@ -160,24 +201,22 @@ describe('fastifyModernImages unit tests - passthrough and input', () => {
   })
 
   it('measures reduction against original inputLength before removeBackground', async () => {
-    const spy = vi.spyOn(rembg, 'removeBackground').mockResolvedValue(Buffer.from('no-bg'))
+    vi.spyOn(rembg, 'removeBackground').mockResolvedValue(sampleAlphaPng)
     const onSend = await registerPlugin({
       rembg: { enabled: true, model: 'u2net' },
     })
 
-    // Original input is 14 bytes ('original-image'), output from mock sharp is 7 bytes ('encoded') -> 50% reduction
-    // If measured after removeBackground ('no-bg' = 5 bytes), it would be -40%
     const request = createRequest({
       query: { ai: '' },
     })
-    await onSend(request, createReply(), Buffer.from('original-image'))
-    expect(request.log.info).toHaveBeenCalledWith(expect.stringContaining('Reduction: 50%'))
-    spy.mockRestore()
+    const output = await onSend(request, createReply(), sampleJpeg) as Buffer
+    const expectedReduction = Math.round((1 - output.length / sampleJpeg.length) * 100)
+    expect(request.log.info).toHaveBeenCalledWith(expect.stringContaining(`Reduction: ${expectedReduction}%`))
   })
 
   it('logs error and falls back to original buffer when removeBackground rejects', async () => {
     const err = new Error('Invalid rembg model "../bad"')
-    const spy = vi.spyOn(rembg, 'removeBackground').mockRejectedValue(err)
+    vi.spyOn(rembg, 'removeBackground').mockRejectedValue(err)
     const onSend = await registerPlugin({
       rembg: { enabled: true, model: 'u2net' },
     })
@@ -185,23 +224,37 @@ describe('fastifyModernImages unit tests - passthrough and input', () => {
     const request = createRequest({
       query: { ai: '../bad' },
     })
-    const input = Buffer.from('original-image')
-    const result = await onSend(request, createReply(), input)
+    const result = await onSend(request, createReply(), sampleJpeg)
 
-    expect(result).toBe(input)
+    expect(result).toBe(sampleJpeg)
     expect(request.log.error).toHaveBeenCalledWith(err)
-    spy.mockRestore()
   })
 
-  it('logs 0% reduction when inputLength is 0', async () => {
-    const onSend = await registerPlugin()
+  it('logs 0% reduction when inputLength is 0', () => {
     const request = createRequest()
-    await onSend(request, createReply(), Buffer.alloc(0))
+    const reply = createReply('image/jpeg')
+    const params = normalizeTransformParams({})
+    respond({
+      request: request as never,
+      reply: reply as never,
+      inputBuffer: Buffer.alloc(0),
+      result: {
+        status: 'ok',
+        output: Buffer.from('encoded'),
+        format: defaults.compression.webp,
+        quality: 84,
+        derivedEtag: undefined,
+      },
+      accept: 'image/webp',
+      params,
+      aiModel: undefined,
+      isHead: false,
+    })
     expect(request.log.info).toHaveBeenCalledWith(expect.stringContaining('Reduction: 0%'))
   })
 
   it('ignores non-string ai/a query values (e.g. array pollution) when rembg is enabled', async () => {
-    const spy = vi.spyOn(rembg, 'removeBackground').mockResolvedValue(Buffer.from('no-bg'))
+    const spy = vi.spyOn(rembg, 'removeBackground').mockResolvedValue(sampleAlphaPng)
     const onSend = await registerPlugin({
       rembg: { enabled: true, model: 'u2net' },
     })
@@ -210,26 +263,21 @@ describe('fastifyModernImages unit tests - passthrough and input', () => {
       query: {
         ai: ['u2net', 'isnet'] as unknown as string,
       },
-    }), createReply(), Buffer.from('raw'))
+    }), createReply(), sampleJpeg)
     expect(spy).not.toHaveBeenCalled()
 
     await onSend(createRequest({
       query: {
         a: ['u2net', 'isnet'] as unknown as string,
       },
-    }), createReply(), Buffer.from('raw'))
+    }), createReply(), sampleJpeg)
     expect(spy).not.toHaveBeenCalled()
-    spy.mockRestore()
   })
 })
 
 describe('fastifyModernImages unit tests - transforms and encoding', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
-    mockSharpInstance.metadata.mockResolvedValue({ hasAlpha: false })
-    mockSharpInstance.toFormat.mockReturnValue({
-      toBuffer: vi.fn().mockResolvedValue(Buffer.from('encoded')),
-    })
+    vi.restoreAllMocks()
   })
 
   it('applies trim, rotate, resize, flatten, and sets response headers', async () => {
@@ -237,8 +285,8 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
     const req = createRequest({
       query: {
         t: '',
-        width: '100',
-        height: '200',
+        width: '20',
+        height: '30',
         fit: 'contain',
         position: 'top',
         background: 'red',
@@ -246,35 +294,35 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
         q: '9',
       },
     })
-    const reply = createReply('image/jpeg')
+    const reply = createReply('image/png')
 
-    const result = await onSend(req, reply, Buffer.from('0123456789abcdef'))
-    expect(result).toEqual(Buffer.from('encoded'))
-    expect(mockSharpInstance.trim).toHaveBeenCalledTimes(1)
-    expect(mockSharpInstance.autoOrient).toHaveBeenCalledTimes(1)
-    expect(mockSharpInstance.rotate).toHaveBeenCalledWith(90, { background: 'red' })
-    expect(mockSharpInstance.resize).toHaveBeenCalledWith(100, 200, {
-      fit: 'contain',
-      position: 'top',
-      background: 'red',
-      withoutEnlargement: true,
-    })
-    expect(mockSharpInstance.flatten).toHaveBeenCalledWith({ background: 'red' })
-    expect(mockSharpInstance.toFormat).toHaveBeenCalledWith('webp', { quality: 93 })
+    const result = await onSend(req, reply, sampleBorderedPng) as Buffer
+    const meta = await sharp(result).metadata()
+    expect(meta.format).toBe('webp')
+    expect(meta.width).toBe(20)
+    expect(meta.height).toBe(30)
+    expect(meta.hasAlpha).toBe(false)
+
+    const { data } = await sharp(result).raw().toBuffer({ resolveWithObject: true })
+    expect(data[0]).toBeGreaterThan(200)
+    expect(data[1]).toBeLessThan(50)
+    expect(data[2]).toBeLessThan(50)
+
     expect(reply.header).toHaveBeenCalledWith('Content-Type', 'image/webp')
-    expect(reply.header).toHaveBeenCalledWith('Content-Length', 7)
+    expect(reply.header).toHaveBeenCalledWith('Content-Length', result.length)
     expect(reply.header).toHaveBeenCalledWith('Vary', 'Accept')
     expect(reply.removeHeader).toHaveBeenCalledWith('etag')
     expect(req.log.info).toHaveBeenCalledTimes(1)
   })
 
-  it('skips rotate, resize, and flatten when rotation, dimensions, and background are absent', async () => {
+  it('preserves dimensions and alpha when rotation, dimensions, and background are absent', async () => {
     const onSend = await registerPlugin()
-    await onSend(createRequest(), createReply(), Buffer.from('raw'))
-    expect(mockSharpInstance.autoOrient).toHaveBeenCalledTimes(1)
-    expect(mockSharpInstance.rotate).not.toHaveBeenCalled()
-    expect(mockSharpInstance.resize).not.toHaveBeenCalled()
-    expect(mockSharpInstance.flatten).not.toHaveBeenCalled()
+    const result = await onSend(createRequest(), createReply('image/png'), sampleAlphaPng) as Buffer
+    const meta = await sharp(result).metadata()
+    expect(meta.format).toBe('webp')
+    expect(meta.width).toBe(40)
+    expect(meta.height).toBe(20)
+    expect(meta.hasAlpha).toBe(true)
   })
 
   it('skips flatten and preserves alpha format negotiation for transparent background colors', async () => {
@@ -288,17 +336,11 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
     ]
 
     for (const background of transparentColors) {
-      vi.clearAllMocks()
-      mockSharpInstance.metadata.mockResolvedValue({ format: 'png', hasAlpha: true })
-      mockSharpInstance.toFormat.mockReturnValue({
-        toBuffer: vi.fn().mockResolvedValue(Buffer.from('encoded')),
-      })
-
       const req = createRequest({
         headers: { accept: 'image/png' },
         query: {
-          width: '100',
-          height: '100',
+          width: '60',
+          height: '60',
           fit: 'contain',
           rotation: '45',
           background,
@@ -306,27 +348,22 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
       })
       const reply = createReply('image/png')
 
-      const result = await onSend(req, reply, Buffer.from('raw'))
-      expect(result).toEqual(Buffer.from('encoded'))
-      expect(mockSharpInstance.rotate).toHaveBeenCalledWith(45, { background })
-      expect(mockSharpInstance.resize).toHaveBeenCalledWith(100, 100, {
-        fit: 'contain',
-        position: 'centre',
-        background,
-        withoutEnlargement: true,
-      })
-      expect(mockSharpInstance.flatten).not.toHaveBeenCalled()
+      const result = await onSend(req, reply, sampleAlphaPng) as Buffer
+      const meta = await sharp(result).metadata()
+      expect(meta.format).toBe('png')
+      expect(meta.width).toBe(60)
+      expect(meta.height).toBe(60)
+      expect(meta.hasAlpha).toBe(true)
 
       // When only JPEG is accepted, an alpha PNG with a transparent background must not be flattened to JPEG.
-      mockSharpInstance.toFormat.mockClear()
       const jpegReq = createRequest({
         headers: { accept: 'image/jpeg' },
         query: { background },
       })
-      const jpegResult = await onSend(jpegReq, createReply('image/png'), Buffer.from('raw-png'))
-      expect(jpegResult).toEqual(Buffer.from('encoded'))
-      expect(mockSharpInstance.toFormat).toHaveBeenCalledWith('png', expect.any(Object))
-      expect(mockSharpInstance.flatten).not.toHaveBeenCalled()
+      const jpegResult = await onSend(jpegReq, createReply('image/png'), sampleAlphaPng) as Buffer
+      const jpegMeta = await sharp(jpegResult).metadata()
+      expect(jpegMeta.format).toBe('png')
+      expect(jpegMeta.hasAlpha).toBe(true)
     }
   })
 
@@ -340,9 +377,8 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
       },
     })
     const req = createRequest()
-    const buf = Buffer.from('raw')
-    const result = await onSend(req, createReply('image/jpeg'), buf)
-    expect(result).toBe(buf)
+    const result = await onSend(req, createReply('image/jpeg'), sampleJpeg)
+    expect(result).toBe(sampleJpeg)
     expect(req.log.warn).toHaveBeenCalledWith('No adequate format for image of type "image/jpeg" was found.')
   })
 
@@ -357,46 +393,49 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
         trim: ['true'] as unknown as string,
       },
     ]) {
-      mockSharpInstance.trim.mockClear()
-      await onSend(createRequest({ query }), createReply('image/jpeg'), Buffer.from('raw'))
-      expect(mockSharpInstance.trim).not.toHaveBeenCalled()
+      const result = await onSend(createRequest({ query }), createReply('image/png'), sampleBorderedPng) as Buffer
+      const meta = await sharp(result).metadata()
+      expect(meta.width).toBe(40)
+      expect(meta.height).toBe(40)
     }
   })
 
   it('skips second onSend hook when reply was already transformed', async () => {
+    const transformSpy = vi.spyOn(transformModule, 'transform')
     const onSend1 = await registerPlugin()
     const onSend2 = await registerPlugin()
     const req = createRequest()
     const reply = createReply('image/jpeg')
 
-    const firstResult = await onSend1(req, reply, Buffer.from('raw'))
-    expect(firstResult).toEqual(Buffer.from('encoded'))
-    expect(mockSharpInstance.toFormat).toHaveBeenCalledTimes(1)
+    const firstResult = await onSend1(req, reply, sampleJpeg) as Buffer
+    expect((await sharp(firstResult).metadata()).format).toBe('webp')
+    expect(transformSpy).toHaveBeenCalledTimes(1)
 
     const secondResult = await onSend2(req, reply, firstResult)
     expect(secondResult).toBe(firstResult)
-    expect(mockSharpInstance.toFormat).toHaveBeenCalledTimes(1)
+    expect(transformSpy).toHaveBeenCalledTimes(1)
   })
 
   it('allows second onSend hook when first hook did not transform', async () => {
+    const transformSpy = vi.spyOn(transformModule, 'transform')
     const onSend1 = await registerPlugin({ regex: /^\/other\// })
     const onSend2 = await registerPlugin()
     const req = createRequest({
       raw: { url: '/image.jpg' },
     })
     const reply = createReply('image/jpeg')
-    const raw = Buffer.from('raw')
 
-    const firstResult = await onSend1(req, reply, raw)
-    expect(firstResult).toBe(raw)
-    expect(mockSharpInstance.toFormat).not.toHaveBeenCalled()
+    const firstResult = await onSend1(req, reply, sampleJpeg)
+    expect(firstResult).toBe(sampleJpeg)
+    expect(transformSpy).not.toHaveBeenCalled()
 
-    const secondResult = await onSend2(req, reply, firstResult)
-    expect(secondResult).toEqual(Buffer.from('encoded'))
-    expect(mockSharpInstance.toFormat).toHaveBeenCalledTimes(1)
+    const secondResult = await onSend2(req, reply, firstResult) as Buffer
+    expect((await sharp(secondResult).metadata()).format).toBe('webp')
+    expect(transformSpy).toHaveBeenCalledTimes(1)
   })
 
   it('sets derived ETag when upstream ETag is present and returns 304 on If-None-Match', async () => {
+    const transformSpy = vi.spyOn(transformModule, 'transform')
     const onSend = await registerPlugin()
     const reply1 = createReply('image/jpeg')
     reply1.getHeader = vi.fn((name: string) => {
@@ -407,14 +446,14 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
       return undefined
     })
 
-    const res1 = await onSend(createRequest(), reply1, Buffer.from('raw'))
-    expect(res1).toEqual(Buffer.from('encoded'))
+    const res1 = await onSend(createRequest(), reply1, sampleJpeg) as Buffer
+    expect((await sharp(res1).metadata()).format).toBe('webp')
     const etagCall = vi.mocked(reply1.header).mock.calls.find(call => call[0] === 'ETag')
     expect(etagCall).toBeDefined()
     const derivedEtag = etagCall![1] as string
     expect(derivedEtag).toMatch(/^W\/"[\w-]+"$/)
 
-    mockSharpInstance.toFormat.mockClear()
+    transformSpy.mockClear()
     const reply2 = createReply('image/jpeg') as ReturnType<typeof createReply> & { code: ReturnType<typeof vi.fn> }
     reply2.code = vi.fn()
     reply2.getHeader = vi.fn((name: string) => {
@@ -431,101 +470,82 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
       },
     })
 
-    const res2 = await onSend(req2, reply2, Buffer.from('raw'))
+    const res2 = await onSend(req2, reply2, sampleJpeg)
     expect(res2).toBe('')
     expect(reply2.code).toHaveBeenCalledWith(304)
     expect(reply2.header).toHaveBeenCalledWith('ETag', derivedEtag)
-    expect(mockSharpInstance.toFormat).not.toHaveBeenCalled()
+    expect(transformSpy).not.toHaveBeenCalled()
   })
 
   it('coalesces concurrent identical requests and cleans up on error', async () => {
+    const transformSpy = vi.spyOn(transformModule, 'transform')
     const onSend = await registerPlugin()
-    let resolveEncode!: (val: Buffer) => void
-    mockSharpInstance.toFormat.mockReturnValueOnce({
-      toBuffer: vi.fn(async () => new Promise<Buffer>((resolve) => {
-        resolveEncode = resolve
-      })),
-    })
 
-    const p1 = onSend(createRequest({
-      raw: { url: '/same.jpg?w=50' },
-    }), createReply('image/jpeg'), Buffer.from('raw'))
-    const p2 = onSend(createRequest({
-      raw: { url: '/same.jpg?w=50' },
-    }), createReply('image/jpeg'), Buffer.from('raw'))
+    const [r1, r2] = await Promise.all([
+      onSend(createRequest({
+        raw: { url: '/same.jpg?w=40' },
+        query: { w: '40' },
+      }), createReply('image/jpeg'), sampleJpeg),
+      onSend(createRequest({
+        raw: { url: '/same.jpg?w=40' },
+        query: { w: '40' },
+      }), createReply('image/jpeg'), sampleJpeg),
+    ]) as [Buffer, Buffer]
 
-    await new Promise(resolve => setTimeout(resolve, 10))
-    expect(mockSharpInstance.toFormat).toHaveBeenCalledTimes(1)
+    expect(transformSpy).toHaveBeenCalledTimes(1)
+    expect(r1).toEqual(r2)
+    expect((await sharp(r1).metadata()).width).toBe(40)
 
-    resolveEncode(Buffer.from('coalesced'))
-    const [r1, r2] = await Promise.all([p1, p2])
-    expect(r1).toEqual(Buffer.from('coalesced'))
-    expect(r2).toEqual(Buffer.from('coalesced'))
-
-    mockSharpInstance.toFormat.mockClear()
-    mockSharpInstance.toFormat.mockReturnValueOnce({
-      toBuffer: vi.fn().mockRejectedValueOnce(new Error('encode failed')),
-    })
+    const corrupt = Buffer.from('corrupt-image-bytes')
     const failReq = createRequest({
       raw: { url: '/fail.jpg' },
     })
     const failReply = createReply('image/jpeg')
-    const fallback = await onSend(failReq, failReply, Buffer.from('raw'))
-    expect(fallback).toEqual(Buffer.from('raw'))
+    const fallback = await onSend(failReq, failReply, corrupt)
+    expect(fallback).toBe(corrupt)
     expect(failReq.log.error).toHaveBeenCalledTimes(1)
     expect(failReply.header).toHaveBeenCalledWith('Vary', 'Accept')
     expect(failReply.header).toHaveBeenCalledWith('Cache-Control', 'no-store')
 
-    mockSharpInstance.toFormat.mockReturnValueOnce({
-      toBuffer: vi.fn().mockResolvedValueOnce(Buffer.from('recovered')),
-    })
     const recovered = await onSend(
       createRequest({
         raw: { url: '/fail.jpg' },
       }),
       createReply('image/jpeg'),
-      Buffer.from('raw'),
-    )
-    expect(recovered).toEqual(Buffer.from('recovered'))
+      sampleJpeg,
+    ) as Buffer
+    expect((await sharp(recovered).metadata()).format).toBe('webp')
   })
 
-  it('passes sharpInputOptions to sharp constructor', async () => {
-    const sharpModule = await import('sharp')
-    const sharpMock = vi.mocked(sharpModule.default)
-    sharpMock.mockClear()
+  it('passes sharpInputOptions to sharp and enforces limitInputPixels', async () => {
+    const onSend = await registerPlugin({
+      sharpInputOptions: { limitInputPixels: 1 },
+    })
 
-    const sharpInputOptions = { limitInputPixels: 1000, failOn: 'error' as const, sequentialRead: true }
-    const onSend = await registerPlugin({ sharpInputOptions })
-    const raw = Buffer.from('raw')
-    await onSend(createRequest(), createReply('image/jpeg'), raw)
-
-    expect(sharpMock).toHaveBeenCalledWith(raw, sharpInputOptions)
+    await expect(
+      onSend(createRequest(), createReply('image/jpeg'), sampleJpeg),
+    ).rejects.toThrow(/pixel limit/i)
   })
 
   it('respects custom maxDimension and withoutEnlargement options', async () => {
     const onSend = await registerPlugin({ maxDimension: 500, withoutEnlargement: false })
-    await onSend(
+    const invalidDimRes = await onSend(
       createRequest({
         query: { width: '500', height: '501' },
       }),
       createReply('image/jpeg'),
-      Buffer.from('raw'),
-    )
-    expect(mockSharpInstance.resize).not.toHaveBeenCalled()
+      sampleJpeg,
+    ) as Buffer
+    expect((await sharp(invalidDimRes).metadata()).width).toBe(80)
 
-    await onSend(
+    const enlargedRes = await onSend(
       createRequest({
         query: { width: '500' },
       }),
       createReply('image/jpeg'),
-      Buffer.from('raw'),
-    )
-    expect(mockSharpInstance.resize).toHaveBeenCalledWith(500, null, {
-      fit: 'cover',
-      position: 'centre',
-      background: undefined,
-      withoutEnlargement: false,
-    })
+      sampleJpeg,
+    ) as Buffer
+    expect((await sharp(enlargedRes).metadata()).width).toBe(500)
   })
 
   it('sets Vary: Accept on early no-format fallback but not when gated out', async () => {
@@ -539,16 +559,15 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
     })
 
     const noFormatReply = createReply('image/jpeg')
-    const raw = Buffer.from('raw')
     const noFormatRes = await onSend(
       createRequest({
         raw: { url: '/images/photo.jpg' },
         headers: { accept: 'image/gif' },
       }),
       noFormatReply,
-      raw,
+      sampleJpeg,
     )
-    expect(noFormatRes).toBe(raw)
+    expect(noFormatRes).toBe(sampleJpeg)
     expect(noFormatReply.header).toHaveBeenCalledWith('Vary', 'Accept')
 
     const nonMatchingUrlReply = createReply('image/jpeg')
@@ -557,7 +576,7 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
         raw: { url: '/other/photo.jpg' },
       }),
       nonMatchingUrlReply,
-      raw,
+      sampleJpeg,
     )
     expect(nonMatchingUrlReply.header).not.toHaveBeenCalled()
 
@@ -567,7 +586,7 @@ describe('fastifyModernImages unit tests - transforms and encoding', () => {
         raw: { url: '/images/blocked.jpg' },
       }),
       blockedReply,
-      raw,
+      sampleJpeg,
     )
     expect(blockedReply.header).not.toHaveBeenCalled()
   })
@@ -594,11 +613,7 @@ describe('fastifyModernImages unit tests - HEAD requests', () => {
   }
 
   beforeEach(() => {
-    vi.clearAllMocks()
-    mockSharpInstance.metadata.mockResolvedValue({ hasAlpha: false })
-    mockSharpInstance.toFormat.mockReturnValue({
-      toBuffer: vi.fn().mockResolvedValue(Buffer.from('encoded')),
-    })
+    vi.restoreAllMocks()
   })
 
   it('converts matching HEAD request to GET in onRequest and restores HEAD in onSend with empty stream', async () => {
@@ -615,10 +630,11 @@ describe('fastifyModernImages unit tests - HEAD requests', () => {
     await onRequest(request)
     expect(raw.method).toBe('GET')
 
-    const result = await onSend(request, reply, Buffer.from('raw'))
+    const expectedOutput = await sharp(sampleJpeg).autoOrient().toFormat('webp', { quality: 84 }).toBuffer()
+    const result = await onSend(request, reply, sampleJpeg)
     expect(raw.method).toBe('HEAD')
     expect(reply.header).toHaveBeenCalledWith('Content-Type', 'image/webp')
-    expect(reply.header).toHaveBeenCalledWith('Content-Length', Buffer.from('encoded').length)
+    expect(reply.header).toHaveBeenCalledWith('Content-Length', expectedOutput.length)
     expect(result).toBeInstanceOf(Readable)
   })
 

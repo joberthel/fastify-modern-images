@@ -1,12 +1,14 @@
 import type { FastifyInstance } from 'fastify'
 import { Buffer } from 'node:buffer'
+import http from 'node:http'
 import path from 'node:path'
 import fastifyStatic from '@fastify/static'
 import fastify from 'fastify'
 import sharp from 'sharp'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import fastifyModernImages from '../src'
+import * as transformModule from '../src/transform'
 
 describe('response headers', () => {
   let server: FastifyInstance
@@ -83,6 +85,8 @@ describe('response headers', () => {
   })
 
   it('coalesces concurrent identical requests', async () => {
+    const transformSpy = vi.spyOn(transformModule, 'transform')
+
     const [res1, res2] = await Promise.all([
       server.inject({
         method: 'GET',
@@ -101,6 +105,8 @@ describe('response headers', () => {
     expect(res1.headers['content-type']).toBe('image/webp')
     expect(res2.headers['content-type']).toBe('image/webp')
     expect(res1.rawPayload).toEqual(res2.rawPayload)
+    expect(transformSpy).toHaveBeenCalledTimes(1)
+    transformSpy.mockRestore()
   })
 
   it('preserves ETag header on passthrough response', async () => {
@@ -373,6 +379,112 @@ describe('response headers', () => {
     expect(res.headers['cache-control']).toBe('no-store')
     expect(res.rawPayload).toEqual(corruptPayload)
 
+    const headRes = await errorServer.inject({
+      method: 'HEAD',
+      url: '/corrupt.jpg',
+      headers: {
+        accept: 'image/webp',
+      },
+    })
+    expect(headRes.statusCode).toBe(200)
+    expect(headRes.headers['content-type']).toBe('image/jpeg')
+    expect(headRes.headers['content-length']).toBe(String(corruptPayload.length))
+    expect(headRes.headers.vary).toBe('Origin, Accept')
+    expect(headRes.headers['cache-control']).toBe('no-store')
+    expect(headRes.rawPayload.length).toBe(0)
+
     await errorServer.close()
+  })
+
+  it('handles coalesced leader and follower client disconnects over HTTP', async () => {
+    const httpServer = fastify()
+    httpServer.register(fastifyModernImages)
+    httpServer.register(fastifyStatic, {
+      root: path.join(__dirname, '../example/public'),
+      prefix: '/',
+    })
+    const baseUrl = await httpServer.listen({ port: 0, host: '127.0.0.1' })
+
+    let capturedSignal: AbortSignal | undefined
+    let releaseTransform!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseTransform = resolve
+    })
+    const origTransform = transformModule.transform
+    const transformSpy = vi.spyOn(transformModule, 'transform').mockImplementation(async (input) => {
+      capturedSignal = input.signal
+      await gate
+      return origTransform(input)
+    })
+
+    try {
+      const reqLeader = http.get(`${baseUrl}/test.jpg?w=110`, {
+        headers: { accept: 'image/webp' },
+      })
+      reqLeader.on('error', () => {})
+      const followerPromise = new Promise<{ statusCode?: number, body: Buffer }>((resolve, reject) => {
+        const reqFollower = http.get(`${baseUrl}/test.jpg?w=110`, {
+          headers: { accept: 'image/webp' },
+        }, (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () => resolve({
+            statusCode: res.statusCode,
+            body: Buffer.concat(chunks),
+          }))
+        })
+        reqFollower.on('error', reject)
+      })
+
+      await vi.waitFor(() => {
+        expect(capturedSignal).toBeDefined()
+      })
+
+      // Abort leader socket while follower is still waiting
+      reqLeader.destroy()
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(capturedSignal?.aborted).toBe(false)
+
+      releaseTransform()
+      const followerRes = await followerPromise
+      expect(followerRes.statusCode).toBe(200)
+      expect((await sharp(followerRes.body).metadata()).format).toBe('webp')
+      expect(transformSpy).toHaveBeenCalledTimes(1)
+
+      // Now test all waiters disconnecting
+      let bothSignal: AbortSignal | undefined
+      let releaseSecond!: () => void
+      const secondGate = new Promise<void>((resolve) => {
+        releaseSecond = resolve
+      })
+      transformSpy.mockImplementationOnce(async (input) => {
+        bothSignal = input.signal
+        await secondGate
+        return origTransform(input)
+      })
+
+      const r1 = http.get(`${baseUrl}/test.jpg?w=115`, {
+        headers: { accept: 'image/webp' },
+      })
+      const r2 = http.get(`${baseUrl}/test.jpg?w=115`, {
+        headers: { accept: 'image/webp' },
+      })
+      r1.on('error', () => {})
+      r2.on('error', () => {})
+
+      await vi.waitFor(() => {
+        expect(bothSignal).toBeDefined()
+      })
+      r1.destroy()
+      r2.destroy()
+      await vi.waitFor(() => {
+        expect(bothSignal?.aborted).toBe(true)
+      })
+      releaseSecond()
+    }
+    finally {
+      transformSpy.mockRestore()
+      await httpServer.close()
+    }
   })
 })
