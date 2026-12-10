@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import { createConcurrencyLimiter, removeBackground } from '../src/providers/rembg'
+import { createConcurrencyLimiter, QueueFullError, removeBackground } from '../src/providers/rembg'
 
 vi.mock('node:child_process', () => ({
   spawn: vi.fn(),
@@ -124,6 +124,11 @@ describe('rembg - removeBackground (validation, timeout, concurrency, endpoint)'
     await expect(
       removeBackground(Buffer.from('img'), 'u2net', {
         allowedModels: ['isnet-general-use'],
+      }),
+    ).rejects.toThrow('rembg model "u2net" is not in allowedModels')
+    await expect(
+      removeBackground(Buffer.from('img'), 'u2net', {
+        allowedModels: [],
       }),
     ).rejects.toThrow('rembg model "u2net" is not in allowedModels')
   })
@@ -330,5 +335,34 @@ describe('rembg - removeBackground (validation, timeout, concurrency, endpoint)'
 
     await Promise.all([p2, p3])
     expect(maxActive).toBe(1)
+  })
+
+  it('throws QueueFullError when bounded wait queue capacity is exceeded', async () => {
+    const limiter = createConcurrencyLimiter(1, 1)
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+
+    const p1 = limiter(async () => firstGate)
+    const p2 = limiter(async () => 'queued')
+    await expect(limiter(async () => 'overflow')).rejects.toBeInstanceOf(QueueFullError)
+
+    const zeroQueueLimiter = createConcurrencyLimiter(1, 0)
+    let releaseZero!: () => void
+    const zeroGate = new Promise<void>((resolve) => {
+      releaseZero = resolve
+    })
+    const z1 = zeroQueueLimiter(async () => zeroGate)
+    await expect(zeroQueueLimiter(async () => 'overflow')).rejects.toMatchObject({
+      name: 'QueueFullError',
+      statusCode: 503,
+    })
+
+    releaseFirst()
+    releaseZero()
+    await expect(p1).resolves.toBeUndefined()
+    await expect(p2).resolves.toBe('queued')
+    await expect(z1).resolves.toBeUndefined()
   })
 })

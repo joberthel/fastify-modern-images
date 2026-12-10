@@ -344,12 +344,26 @@ Default: `true`
 
 Do not enlarge the output image if the source image width or height is already smaller than the requested dimensions.
 
+##### concurrency
+
+Type: `number`\
+Default: `4`
+
+Maximum number of concurrent `sharp` transformation tasks allowed per plugin registration.
+
+##### maxQueueSize
+
+Type: `number`\
+Default: `32`
+
+Maximum number of queued `sharp` transformation requests waiting for a concurrency slot. Additional requests throw a `QueueFullError` (HTTP `503` with `Cache-Control: no-store`).
+
 ##### sharpInputOptions
 
 Type: `sharp.SharpOptions | undefined`\
-Default: `undefined`
+Default: `{ limitInputPixels: 50_000_000 }`
 
-Options forwarded directly to the `sharp(buffer, options)` constructor (such as `limitInputPixels`, `failOn`, or `sequentialRead`). If `limitInputPixels` is exceeded, the plugin throws an `InputLimitExceededError` (HTTP `500`).
+Options forwarded directly to the `sharp(buffer, options)` constructor (such as `limitInputPixels`, `failOn`, or `sequentialRead`). By default, `limitInputPixels` is capped at `50_000_000` (50 megapixels). If `limitInputPixels` is exceeded, the plugin throws an `InputLimitExceededError` (HTTP `500`) or passes through when `onLimitExceeded: 'passthrough'`.
 
 ##### verifyRequest
 
@@ -381,9 +395,9 @@ Default `rembg` model used when `?ai` or `?a` is passed without a value. Model n
 ###### rembg.allowedModels
 
 Type: `string[] | undefined`\
-Default: `undefined`
+Default: `[rembg.model]` *(i.e. `['isnet-general-use']`)*
 
-Optional allowlist of permitted `rembg` model names.
+Allowlist of permitted `rembg` model names. Defaults to `[rembg.model]` when omitted so untrusted `?ai=` queries cannot invoke arbitrary models.
 
 ###### rembg.timeoutMs
 
@@ -398,6 +412,13 @@ Type: `number`\
 Default: `2`
 
 Maximum number of concurrent `rembg` tasks allowed per plugin registration.
+
+###### rembg.maxQueueSize
+
+Type: `number`\
+Default: `16`
+
+Maximum number of queued `rembg` requests waiting for a concurrency slot. Additional requests throw a `QueueFullError` (HTTP `503` with `Cache-Control: no-store`).
 
 ###### rembg.endpoint
 

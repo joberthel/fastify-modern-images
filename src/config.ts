@@ -4,9 +4,13 @@ import type {
   ResolvedFastifyModernImagesOptions,
 } from './types'
 import { isMediaTypeAccepted } from './negotiation'
+import { DEFAULT_REMBG_MAX_QUEUE_SIZE } from './providers/rembg'
 import { MAX_DIMENSION } from './validation'
 
 export const DEFAULT_MAX_INPUT_BYTES = 50 * 1024 * 1024
+export const DEFAULT_LIMIT_INPUT_PIXELS = 50_000_000
+export const DEFAULT_CONCURRENCY = 4
+export const DEFAULT_MAX_QUEUE_SIZE = 32
 
 export const defaults: ResolvedFastifyModernImagesOptions = {
   urlPattern: /.*/,
@@ -16,11 +20,17 @@ export const defaults: ResolvedFastifyModernImagesOptions = {
   maxInputBytes: DEFAULT_MAX_INPUT_BYTES,
   onLimitExceeded: 'error',
   withoutEnlargement: true,
+  concurrency: DEFAULT_CONCURRENCY,
+  maxQueueSize: DEFAULT_MAX_QUEUE_SIZE,
+  sharpInputOptions: {
+    limitInputPixels: DEFAULT_LIMIT_INPUT_PIXELS,
+  },
   rembg: {
     enabled: false,
     model: 'isnet-general-use',
     timeoutMs: 30_000,
     concurrency: 2,
+    maxQueueSize: DEFAULT_REMBG_MAX_QUEUE_SIZE,
   },
   compression: {
     jpeg: {
@@ -190,6 +200,12 @@ function assertPositiveInteger(value: unknown, name: string): void {
   }
 }
 
+function assertNonNegativeInteger(value: unknown, name: string): void {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new Error(`Invalid ${name} option: expected a non-negative integer`)
+  }
+}
+
 function assertPositiveFiniteNumber(value: unknown, name: string): void {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     throw new Error(`Invalid ${name} option: expected a positive finite number`)
@@ -282,6 +298,9 @@ function validateRembg(rembg: unknown): void {
   if (rembg.concurrency !== undefined) {
     assertPositiveInteger(rembg.concurrency, 'rembg.concurrency')
   }
+  if (rembg.maxQueueSize !== undefined) {
+    assertNonNegativeInteger(rembg.maxQueueSize, 'rembg.maxQueueSize')
+  }
   if (rembg.endpoint !== undefined) {
     assertNonEmptyString(rembg.endpoint, 'rembg.endpoint')
   }
@@ -315,6 +334,12 @@ function validateOptions(opts: FastifyModernImagesOptions): void {
   if (opts.withoutEnlargement !== undefined && typeof opts.withoutEnlargement !== 'boolean') {
     throw new Error('Invalid withoutEnlargement option: expected a boolean')
   }
+  if (opts.concurrency !== undefined) {
+    assertPositiveInteger(opts.concurrency, 'concurrency')
+  }
+  if (opts.maxQueueSize !== undefined) {
+    assertNonNegativeInteger(opts.maxQueueSize, 'maxQueueSize')
+  }
   if (opts.rembg !== undefined) {
     validateRembg(opts.rembg)
   }
@@ -337,6 +362,9 @@ export function resolveOptions(opts: FastifyModernImagesOptions): ResolvedFastif
   }
   else if (opts.regex !== undefined) {
     resolved.urlPattern = opts.regex
+  }
+  if (opts.rembg?.allowedModels === undefined) {
+    resolved.rembg.allowedModels = [resolved.rembg.model]
   }
   return resolved
 }
