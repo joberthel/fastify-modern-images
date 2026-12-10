@@ -43,6 +43,25 @@ describe('rembg - removeBackground (success and errors)', () => {
     expect(result).toEqual(expectedOutput)
   })
 
+  it('should default model to isnet-general-use when omitted', async () => {
+    const child = createMockChildProcess()
+    vi.mocked(spawn).mockReturnValueOnce(child as never)
+
+    const input = Buffer.from('input-image')
+    const expectedOutput = Buffer.from('output-image')
+
+    const promise = removeBackground(input)
+
+    expect(spawn).toHaveBeenCalledWith('rembg', ['i', '-m', 'isnet-general-use'])
+
+    child.stdout.end(expectedOutput)
+    child.stderr.end()
+    child.emit('close', 0, null)
+
+    const result = await promise
+    expect(result).toEqual(expectedOutput)
+  })
+
   it('should reject when child emits error (e.g. ENOENT)', async () => {
     const child = createMockChildProcess()
     vi.mocked(spawn).mockReturnValueOnce(child as never)

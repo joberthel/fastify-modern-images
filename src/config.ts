@@ -11,6 +11,7 @@ export const DEFAULT_MAX_INPUT_BYTES = 50 * 1024 * 1024
 export const DEFAULT_LIMIT_INPUT_PIXELS = 50_000_000
 export const DEFAULT_CONCURRENCY = 4
 export const DEFAULT_MAX_QUEUE_SIZE = 32
+export const DEFAULT_REMBG_MODEL = 'isnet-general-use'
 
 export const defaults: ResolvedFastifyModernImagesOptions = {
   urlPattern: /.*/,
@@ -27,7 +28,7 @@ export const defaults: ResolvedFastifyModernImagesOptions = {
   },
   rembg: {
     enabled: false,
-    model: 'isnet-general-use',
+    model: DEFAULT_REMBG_MODEL,
     timeoutMs: 30_000,
     concurrency: 2,
     maxQueueSize: DEFAULT_REMBG_MAX_QUEUE_SIZE,
