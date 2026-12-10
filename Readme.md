@@ -44,7 +44,7 @@ Serving unoptimized JPEG and PNG assets wastes bandwidth and hurts Core Web Vita
 
 | Plugin Version | Fastify Version | Node.js Version |
 | :--- | :--- | :--- |
-| `0.7.x` and above | `5.x` | `>= 20.0.0` |
+| `0.7.x` and above | `5.x` | `>= 22.12.0` |
 | `0.2.x` – `0.6.x` | `4.x` | `>= 18.0.0` |
 | `0.1.x` | `3.x` | `>= 14.0.0` |
 
@@ -59,7 +59,7 @@ pnpm add fastify-modern-images
 ```
 
 > [!NOTE]
-> Requires **Node.js `>= 20.0.0`** and **`fastify` `^5.0.0`** as a peer dependency.
+> Requires **Node.js `>= 22.12.0`** and **`fastify` `^5.0.0`** as a peer dependency.
 
 ## Usage
 

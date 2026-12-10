@@ -1,4 +1,6 @@
 minimumReleaseAgeExcludePrune: true
+minimumReleaseAgeExclude:
+  - '@types/node@22.20.8'
 
 trustPolicy: no-downgrade
 trustPolicyExclude:
