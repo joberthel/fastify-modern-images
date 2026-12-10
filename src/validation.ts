@@ -199,8 +199,8 @@ export function parseQuality(
 export interface NormalizedTransformParams {
   width: number | null
   height: number | null
-  fit: NonNullable<ImageTransformQuerystring['fit']>
-  position: string
+  fit?: NonNullable<ImageTransformQuerystring['fit']>
+  position?: string
   background: string | undefined
   rotation: number | undefined
   trim: boolean
@@ -218,12 +218,19 @@ export function normalizeTransformParams(
   const hasInvalidDimension
     = (isNonEmptyString(rawWidth) && parsedWidth === null)
       || (isNonEmptyString(rawHeight) && parsedHeight === null)
+  const width = hasInvalidDimension ? null : parsedWidth
+  const height = hasInvalidDimension ? null : parsedHeight
+  const hasResize = width !== null || height !== null
 
   return {
-    width: hasInvalidDimension ? null : parsedWidth,
-    height: hasInvalidDimension ? null : parsedHeight,
-    fit: parseFit(query.fit ?? query.f),
-    position: parsePosition(query.position ?? query.p),
+    width,
+    height,
+    fit: hasResize
+      ? parseFit(query.fit ?? query.f)
+      : undefined,
+    position: hasResize
+      ? parsePosition(query.position ?? query.p)
+      : undefined,
     background: parseBackground(query.background ?? query.b),
     rotation: parseRotation(query.rotation ?? query.r),
     trim: parseTrim(query.trim ?? query.t),

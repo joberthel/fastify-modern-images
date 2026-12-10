@@ -388,6 +388,59 @@ describe('pipeline - request coalescing', () => {
     expect(inFlight.size).toBe(0)
   })
 
+  it('coalesces requests differing only in unused fit/position when no resize occurs', async () => {
+    const options = resolveOptions({})
+    const inFlight = new Map<string, Promise<CoalescedPipelineResult>>()
+    const inputBuffer = Buffer.from('same-image-bytes')
+    const encodedBuffer = Buffer.from('encoded-avif')
+
+    const toBufferDeferred = createDeferred<Buffer>()
+    const toFormatMock = vi.fn().mockReturnValue({
+      toBuffer: vi.fn().mockReturnValue(toBufferDeferred.promise),
+    })
+    sharpMock.mockReturnValue({
+      metadata: vi.fn().mockResolvedValue({ width: 200, height: 200, format: 'jpeg' }),
+      autoOrient: vi.fn().mockReturnThis(),
+      toFormat: toFormatMock,
+    })
+
+    const req1 = {
+      raw: { url: '/test.jpg' },
+      headers: { accept: 'image/avif' },
+      query: {},
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    }
+    const req2 = {
+      raw: { url: '/test.jpg?fit=contain&position=top' },
+      headers: { accept: 'image/avif' },
+      query: { fit: 'contain', position: 'top' },
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    }
+
+    const p1 = processPayload(req1 as never, createMockReply() as never, inputBuffer, { options, inFlight })
+    const p2 = processPayload(req2 as never, createMockReply() as never, inputBuffer, { options, inFlight })
+
+    await vi.waitFor(() => {
+      expect(toFormatMock).toHaveBeenCalledTimes(1)
+    })
+
+    toBufferDeferred.resolve(encodedBuffer)
+    const [res1, res2] = await Promise.all([p1, p2])
+
+    expect(sharpMock).toHaveBeenCalledTimes(1)
+    expect(res1).toBe(encodedBuffer)
+    expect(res2).toBe(encodedBuffer)
+    expect(inFlight.size).toBe(0)
+  })
+
   it('does not collide in inFlight when same URL has different inputBuffers or different upstream ETags', async () => {
     const options = resolveOptions({})
     const inFlight = new Map<string, Promise<CoalescedPipelineResult>>()
