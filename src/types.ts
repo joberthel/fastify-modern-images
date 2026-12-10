@@ -42,7 +42,7 @@ export interface ImageTransformQuerystring {
   rotation?: string
   /** Enable AI background removal (via `rembg`) when truthy. */
   ai?: string
-  /** Trim "boring" pixels from all edges; optionally specify a threshold. */
+  /** Trim "boring" homogeneous pixels from all edges when truthy (`''`, `'true'`, or `'1'`). */
   trim?: string
   /** Shorthand alias for `quality`. */
   q?: ImageTransformQuerystring['quality']
