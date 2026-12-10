@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import { Readable } from 'node:stream'
-import { DEFAULT_MAX_INPUT_BYTES } from '../config'
+import { DEFAULT_MAX_INPUT_BYTES, DEFAULT_REMBG_MODEL } from '../config'
 import { readStreamCapped, readStreamWithLimit } from '../stream'
 
 const SAFE_REMBG_MODEL_REGEX = /^[a-z0-9][\w-]*$/i
@@ -309,7 +309,7 @@ async function removeBackgroundViaSpawn(
 
 export async function removeBackground(
   input: Buffer,
-  model = 'u2netp',
+  model = DEFAULT_REMBG_MODEL,
   options?: RemoveBackgroundOptions,
 ): Promise<Buffer> {
   validateRembgModel(model, options?.allowedModels)
