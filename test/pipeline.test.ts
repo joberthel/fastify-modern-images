@@ -228,6 +228,65 @@ describe('pipeline - 304 Not Modified short-circuit', () => {
     expect(request.log.warn).toHaveBeenCalledTimes(1)
     expect(result).toBe(inputBuffer)
   })
+
+  it('proceeds with transform when If-None-Match does not match any candidate derived ETag', async () => {
+    const options = resolveOptions({})
+    const inputBuffer = Buffer.from('raw-image')
+    const encodedBuffer = Buffer.from('encoded-avif')
+    sharpMock.mockReturnValueOnce({
+      metadata: vi.fn().mockResolvedValue({ width: 100, height: 100, format: 'jpeg' }),
+      autoOrient: vi.fn().mockReturnThis(),
+      toFormat: vi.fn().mockReturnValue({
+        toBuffer: vi.fn().mockResolvedValue(encodedBuffer),
+      }),
+    })
+
+    const reply = createMockReply('"abc123"')
+    const request = {
+      headers: {
+        'accept': 'image/avif',
+        'if-none-match': '"stale-etag"',
+      },
+      query: {},
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    }
+
+    const result = await processPayload(request as never, reply as never, inputBuffer, options)
+    expect(result).toBe(encodedBuffer)
+    expect(reply.code).not.toHaveBeenCalledWith(304)
+  })
+
+  it('logs empty quality when format quality map omits the requested tier', async () => {
+    const options = resolveOptions({})
+    options.compression.avif.quality = {}
+    const inputBuffer = Buffer.from('raw-image-payload')
+    const encodedBuffer = Buffer.from('encoded')
+    sharpMock.mockReturnValueOnce({
+      metadata: vi.fn().mockResolvedValue({ width: 100, height: 100, format: 'jpeg' }),
+      autoOrient: vi.fn().mockReturnThis(),
+      toFormat: vi.fn().mockReturnValue({
+        toBuffer: vi.fn().mockResolvedValue(encodedBuffer),
+      }),
+    })
+
+    const reply = createMockReply()
+    const request = {
+      headers: { accept: 'image/avif' },
+      query: {},
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    }
+    const result = await processPayload(request as never, reply as never, inputBuffer, options)
+    expect(result).toBe(encodedBuffer)
+    expect(request.log.info).toHaveBeenCalledWith(expect.stringContaining('Quality: ,'))
+  })
 })
 
 describe('pipeline - request coalescing', () => {
@@ -302,8 +361,8 @@ describe('pipeline - request coalescing', () => {
       },
     }
 
-    const p1 = processPayload(req1 as never, createMockReply() as never, inputBuffer, options, inFlight)
-    const p2 = processPayload(req2 as never, createMockReply() as never, inputBuffer, options, inFlight)
+    const p1 = processPayload(req1 as never, createMockReply() as never, inputBuffer, { options, inFlight })
+    const p2 = processPayload(req2 as never, createMockReply() as never, inputBuffer, { options, inFlight })
 
     await vi.waitFor(() => {
       expect(toFormatMock).toHaveBeenCalledTimes(1)
@@ -369,8 +428,8 @@ describe('pipeline - request coalescing', () => {
       },
     }
 
-    const pA = processPayload(reqA as never, createMockReply() as never, bufferA, options, inFlight)
-    const pB = processPayload(reqB as never, createMockReply() as never, bufferB, options, inFlight)
+    const pA = processPayload(reqA as never, createMockReply() as never, bufferA, { options, inFlight })
+    const pB = processPayload(reqB as never, createMockReply() as never, bufferB, { options, inFlight })
 
     await vi.waitFor(() => {
       expect(sharpMock).toHaveBeenCalledTimes(2)
@@ -415,7 +474,7 @@ describe('pipeline - request coalescing', () => {
         error: vi.fn(),
       },
     }
-    const singlePromise = processPayload(singleReq as never, createMockReply() as never, bufferA1, options, inFlight)
+    const singlePromise = processPayload(singleReq as never, createMockReply() as never, bufferA1, { options, inFlight })
     await vi.waitFor(() => expect(sharpMock).toHaveBeenCalledTimes(1))
     expect(equalsSpy).not.toHaveBeenCalled()
     deferredSingle.resolve(encodedA)
@@ -451,9 +510,9 @@ describe('pipeline - request coalescing', () => {
       },
     })
 
-    const pA = processPayload(makeReq() as never, createMockReply() as never, bufferA1, options, inFlight)
-    const pB1 = processPayload(makeReq() as never, createMockReply() as never, bufferB1, options, inFlight)
-    const pB2 = processPayload(makeReq() as never, createMockReply() as never, bufferB2, options, inFlight)
+    const pA = processPayload(makeReq() as never, createMockReply() as never, bufferA1, { options, inFlight })
+    const pB1 = processPayload(makeReq() as never, createMockReply() as never, bufferB1, { options, inFlight })
+    const pB2 = processPayload(makeReq() as never, createMockReply() as never, bufferB2, { options, inFlight })
 
     await vi.waitFor(() => {
       expect(sharpMock).toHaveBeenCalledTimes(2)
@@ -513,8 +572,8 @@ describe('pipeline - request coalescing', () => {
       },
     }
 
-    const p1 = processPayload(req1 as never, createMockReply('"etag-1"') as never, inputBuffer, options, inFlight)
-    const p2 = processPayload(req2 as never, createMockReply('"etag-1"') as never, inputBuffer, options, inFlight)
+    const p1 = processPayload(req1 as never, createMockReply('"etag-1"') as never, inputBuffer, { options, inFlight })
+    const p2 = processPayload(req2 as never, createMockReply('"etag-1"') as never, inputBuffer, { options, inFlight })
 
     await vi.waitFor(() => {
       expect(removeBackgroundMock).toHaveBeenCalledTimes(1)
@@ -580,6 +639,7 @@ describe('pipeline - request coalescing', () => {
 
     rawReq.destroyed = true
     rawReq.emit('close')
+    rawReq.emit('close')
 
     expect(capturedSignal?.aborted).toBe(true)
 
@@ -587,6 +647,103 @@ describe('pipeline - request coalescing', () => {
     const result = await pending
     expect(result).toBe(inputBuffer)
     expect(rawReq.listenerCount('close')).toBe(0)
+  })
+
+  it('aborts immediately when request.raw is already destroyed and cleans up removeListener-only streams', async () => {
+    const options = resolveOptions({
+      rembg: { enabled: true },
+    })
+    const inputBuffer = Buffer.from('raw-photo')
+    let capturedSignal: AbortSignal | undefined
+
+    removeBackgroundMock.mockImplementationOnce(async (_buf: Buffer, _model: string, opts?: { signal?: AbortSignal }) => {
+      capturedSignal = opts?.signal
+      throw new DOMException('Aborted', 'AbortError')
+    })
+
+    const destroyedReq = {
+      raw: { url: '/photo.png?ai=isnet-general-use', destroyed: true },
+      headers: { accept: 'image/avif' },
+      query: { ai: '' },
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    }
+    const res1 = await processPayload(destroyedReq as never, createMockReply('"etag-1"') as never, inputBuffer, options)
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(res1).toBe(inputBuffer)
+
+    const legacyEmitter = new EventEmitter() as EventEmitter & { off?: unknown }
+    legacyEmitter.off = undefined
+    const removeListenerSpy = vi.spyOn(legacyEmitter, 'removeListener')
+    const encodedBuffer = Buffer.from('encoded-avif')
+
+    removeBackgroundMock.mockResolvedValueOnce(Buffer.from('rembg-png'))
+    sharpMock.mockReturnValueOnce({
+      metadata: vi.fn().mockResolvedValue({ width: 100, height: 100, format: 'png' }),
+      autoOrient: vi.fn().mockReturnThis(),
+      toFormat: vi.fn().mockReturnValue({
+        toBuffer: vi.fn().mockResolvedValue(encodedBuffer),
+      }),
+    })
+
+    const legacyReq = {
+      raw: Object.assign(legacyEmitter, { url: '/photo.png?ai=isnet-general-use', destroyed: false, complete: true }),
+      headers: { accept: 'image/avif' },
+      query: { ai: '' },
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    }
+    const res2 = await processPayload(legacyReq as never, createMockReply('"etag-1"') as never, inputBuffer, {
+      options,
+      inFlight: new Map<string, Promise<CoalescedPipelineResult>>(),
+    })
+    expect(res2).toBe(encodedBuffer)
+    expect(removeListenerSpy).toHaveBeenCalledWith('close', expect.any(Function))
+
+    // Normal close after reply.raw.writableEnded === true does not abort signal
+    let finishedSignal: AbortSignal | undefined
+    let rejectPending!: (err: unknown) => void
+    removeBackgroundMock.mockImplementationOnce(async (_buf: Buffer, _model: string, opts?: { signal?: AbortSignal }) => {
+      finishedSignal = opts?.signal
+      return new Promise<Buffer>((_resolve, reject) => {
+        rejectPending = reject
+      })
+    })
+    const finishedRaw = Object.assign(new EventEmitter(), {
+      url: '/photo.png?ai=isnet-general-use',
+      destroyed: false,
+      complete: true,
+    })
+    const finishedReply = {
+      ...createMockReply('"etag-1"'),
+      raw: { writableEnded: true },
+    }
+    const pendingFinished = processPayload(
+      {
+        raw: finishedRaw,
+        headers: { accept: 'image/avif' },
+        query: { ai: '' },
+        log: {
+          info: vi.fn(),
+          warn: vi.fn(),
+          error: vi.fn(),
+        },
+      } as never,
+      finishedReply as never,
+      inputBuffer,
+      options,
+    )
+    await vi.waitFor(() => expect(finishedSignal).toBeDefined())
+    finishedRaw.emit('close')
+    expect(finishedSignal?.aborted).toBe(false)
+    rejectPending(new Error('done'))
+    await pendingFinished
   })
 })
 
@@ -729,8 +886,8 @@ describe('pipeline - coalesced request disconnect handling', () => {
       },
     }
 
-    const pLeader = processPayload(leaderReq as never, createMockReply() as never, inputBuffer, options, inFlight)
-    const pFollower = processPayload(followerReq as never, createMockReply() as never, inputBuffer, options, inFlight)
+    const pLeader = processPayload(leaderReq as never, createMockReply() as never, inputBuffer, { options, inFlight })
+    const pFollower = processPayload(followerReq as never, createMockReply() as never, inputBuffer, { options, inFlight })
 
     await vi.waitFor(() => {
       expect(removeBackgroundMock).toHaveBeenCalledTimes(1)
@@ -796,14 +953,15 @@ describe('pipeline - coalesced request disconnect handling', () => {
       },
     }
 
-    const pLeader = processPayload(leaderReq as never, createMockReply() as never, inputBuffer, options, inFlight)
-    const pFollower = processPayload(followerReq as never, createMockReply() as never, inputBuffer, options, inFlight)
+    const pLeader = processPayload(leaderReq as never, createMockReply() as never, inputBuffer, { options, inFlight })
+    const pFollower = processPayload(followerReq as never, createMockReply() as never, inputBuffer, { options, inFlight })
 
     await vi.waitFor(() => {
       expect(removeBackgroundMock).toHaveBeenCalledTimes(1)
     })
 
     leaderRaw.destroyed = true
+    leaderRaw.emit('close')
     leaderRaw.emit('close')
     expect(capturedSignal?.aborted).toBe(false)
 
@@ -858,6 +1016,7 @@ describe('pipeline - Vary and Cache-Control on fallback paths', () => {
     })
     const payload = Buffer.from('raw-png')
     const reply = createFallbackReply({ Vary: 'Origin' })
+    reply.headers.delete('content-type')
     const req = {
       headers: { accept: 'image/gif' },
       query: {},
@@ -1455,10 +1614,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       } as never,
       reply2 as never,
       inputBuffer,
-      options,
-      undefined,
-      undefined,
-      true,
+      { options, isHead: true },
     )
 
     expect(reply2.code).toHaveBeenCalledWith(304)
@@ -1511,11 +1667,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       } as never,
       reply1 as never,
       Buffer.from('image-a'),
-      options,
-      undefined,
-      undefined,
-      false,
-      sharpLimiter,
+      { options, sharpLimiter },
     )
 
     await vi.waitFor(() => {
@@ -1533,7 +1685,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       },
     }
     await expect(
-      processPayload(req2 as never, reply2 as never, Buffer.from('image-b'), options, undefined, undefined, false, sharpLimiter),
+      processPayload(req2 as never, reply2 as never, Buffer.from('image-b'), { options, sharpLimiter }),
     ).rejects.toBeInstanceOf(QueueFullError)
 
     expect(headers2.get('cache-control')).toBe('no-store')
@@ -1578,10 +1730,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       } as never,
       earlyReply as never,
       Buffer.from('raw'),
-      noFormatOpts,
-      undefined,
-      undefined,
-      true,
+      { options: noFormatOpts, isHead: true },
     )
     expect(earlyRes).toBeInstanceOf(Readable)
     expect(earlyReply.headers.get('content-length')).toBe(3)
@@ -1609,10 +1758,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       } as never,
       bypassReply as never,
       Buffer.from('animated'),
-      defaultOpts,
-      undefined,
-      undefined,
-      true,
+      { options: defaultOpts, isHead: true },
     )
     expect(bypassRes).toBeInstanceOf(Readable)
     expect(bypassReply.headers.get('content-length')).toBe(8)
@@ -1642,10 +1788,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       } as never,
       postReply as never,
       Buffer.from('alpha'),
-      postNoFormatOpts,
-      undefined,
-      undefined,
-      true,
+      { options: postNoFormatOpts, isHead: true },
     )
     expect(postRes).toBeInstanceOf(Readable)
     expect(postReply.headers.get('content-length')).toBe(5)
@@ -1667,10 +1810,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       } as never,
       errReply as never,
       Buffer.from('bad'),
-      defaultOpts,
-      undefined,
-      undefined,
-      true,
+      { options: defaultOpts, isHead: true },
     )
     expect(errRes).toBeInstanceOf(Readable)
     expect(errReply.headers.get('cache-control')).toBe('no-store')
