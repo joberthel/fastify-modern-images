@@ -193,9 +193,6 @@ export async function coalesceTransformAndEncode(
   state.activeWaiters += 1
 
   const detach = attachDisconnectListener(() => {
-    if (waiterRemoved) {
-      return
-    }
     waiterRemoved = true
     state.activeWaiters -= 1
     if (state.activeWaiters <= 0) {
