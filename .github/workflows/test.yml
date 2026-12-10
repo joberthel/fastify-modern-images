@@ -67,7 +67,8 @@ jobs:
             fi
           fi
 
-  test:
+  test-matrix:
+    name: test (${{ matrix.node-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -105,6 +106,19 @@ jobs:
       - name: Upload coverage to Codecov
         if: matrix.node-version == '22'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+
+  test:
+    needs: [test-matrix]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify test matrix succeeded
+        env:
+          TEST_RESULT: ${{ needs.test-matrix.result }}
+        run: |
+          echo "test-matrix result: $TEST_RESULT"
+          [ "$TEST_RESULT" = "success" ]
 
   lint:
     runs-on: ubuntu-latest
