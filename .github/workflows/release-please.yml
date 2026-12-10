@@ -9,9 +9,14 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
     steps:
@@ -23,6 +28,7 @@ jobs:
     needs: release-please
     if: ${{ needs.release-please.outputs.release_created }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -37,13 +43,26 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
           cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Run linter
+        run: pnpm lint
+
       - name: Build package
         run: pnpm build
 
+      - name: Validate package exports and types
+        run: pnpm lint:pkg
+
+      - name: Run tests with coverage
+        run: pnpm test:coverage
+
+      - name: Run e2e tests
+        run: pnpm test:e2e
+
       - name: Publish to npm
-        run: pnpm stage publish --no-git-checks
+        run: pnpm publish --provenance --access public --no-git-checks
