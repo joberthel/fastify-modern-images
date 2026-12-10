@@ -11,15 +11,28 @@ describe('rotation and EXIF auto-orientation', () => {
   let exifRotatedJpeg: Buffer
 
   beforeAll(async () => {
+    // Top half red, bottom half blue (40x20) so exact orientation after rotation is verifiable
+    const topRed = await sharp({
+      create: {
+        width: 40,
+        height: 10,
+        channels: 3,
+        background: { r: 255, g: 0, b: 0 },
+      },
+    }).png().toBuffer()
+
     landscapeJpeg = await sharp({
       create: {
         width: 40,
         height: 20,
         channels: 3,
-        background: { r: 255, g: 0, b: 0 },
+        background: { r: 0, g: 0, b: 255 },
       },
     })
-      .jpeg()
+      .composite([
+        { input: topRed, left: 0, top: 0 },
+      ])
+      .jpeg({ quality: 100 })
       .toBuffer()
 
     exifRotatedJpeg = await sharp(landscapeJpeg)
@@ -88,5 +101,10 @@ describe('rotation and EXIF auto-orientation', () => {
     expect(metadata.width).toBe(40)
     expect(metadata.height).toBe(20)
     expect(metadata.orientation).toBeUndefined()
+    // EXIF orientation 6 (90 deg CW) + explicit rotation=90 = 180 deg total:
+    // original top-red half should now be on the bottom, and top-left pixel should be blue.
+    const { data } = await sharp(response.rawPayload).raw().toBuffer({ resolveWithObject: true })
+    expect(data[2]).toBeGreaterThan(200)
+    expect(data[0]).toBeLessThan(50)
   })
 })
