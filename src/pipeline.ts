@@ -3,7 +3,6 @@ import type { ConcurrencyLimiter } from './providers/rembg'
 import type { CompressionConfig, ImageTransformRequest, ResolvedFastifyModernImagesOptions } from './types'
 import type { NormalizedTransformParams } from './validation'
 import { Buffer } from 'node:buffer'
-import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import sharp from 'sharp'
 import { appendVaryHeader, computeDerivedEtag, getBestFormat, isMediaTypeAccepted, isStream, matchesIfNoneMatch } from './negotiation'
@@ -130,35 +129,39 @@ export type CoalescedPipelineResult
 
 function buildCoalescingKey(
   request: FastifyRequest<ImageTransformRequest>,
-  inputBuffer: Buffer,
+  inputLength: number,
   upstreamEtag: unknown,
   compressionList: CompressionConfig[],
   accept: string,
   params: NormalizedTransformParams,
   aiModel: string | undefined,
-): string {
+): { key: string, hasUpstreamEtag: boolean } {
   const rawUrl = request.raw?.url ?? ''
   const queryIndex = rawUrl.indexOf('?')
   const pathname = queryIndex === -1
     ? rawUrl
     : rawUrl.slice(0, queryIndex)
-  const inputIdentity = typeof upstreamEtag === 'string' && upstreamEtag.length > 0
+  const hasUpstreamEtag = typeof upstreamEtag === 'string' && upstreamEtag.length > 0
+  const inputIdentity = hasUpstreamEtag
     ? `etag:${upstreamEtag}`
-    : `sha256:${createHash('sha256').update(inputBuffer).digest('hex')}`
+    : `len:${inputLength}`
   const acceptedFormats = compressionList
     .filter(item => item.enabled && item.supported(accept))
     .map(item => item.format)
     .join(',')
   const rawQuality = String(request.query.quality ?? request.query.q ?? '')
 
-  return [
-    pathname,
-    inputIdentity,
-    acceptedFormats,
-    JSON.stringify(params),
-    aiModel ?? '',
-    rawQuality,
-  ].join('|')
+  return {
+    key: [
+      pathname,
+      inputIdentity,
+      acceptedFormats,
+      JSON.stringify(params),
+      aiModel ?? '',
+      rawQuality,
+    ].join('|'),
+    hasUpstreamEtag,
+  }
 }
 
 interface InFlightState {
@@ -166,13 +169,97 @@ interface InFlightState {
   activeWaiters: number
 }
 
+interface InFlightBucketEntry {
+  slotKey: string
+  promise: Promise<CoalescedPipelineResult>
+  state: InFlightState
+  inputBuffer: Buffer
+}
+
+let nextCoalescingSlotId = 0
 const inFlightStates = new WeakMap<Promise<CoalescedPipelineResult>, InFlightState>()
+const inFlightBuckets = new WeakMap<
+  Map<string, Promise<CoalescedPipelineResult>>,
+  Map<string, InFlightBucketEntry[]>
+>()
+
+function removeBucketEntry(
+  inFlight: Map<string, Promise<CoalescedPipelineResult>>,
+  baseKey: string,
+  slotKey: string,
+): void {
+  const buckets = inFlightBuckets.get(inFlight)
+  const entries = buckets?.get(baseKey)
+  if (!buckets || !entries) {
+    return
+  }
+  const remaining = entries.filter(entry => entry.slotKey !== slotKey)
+  if (remaining.length === 0) {
+    buckets.delete(baseKey)
+  }
+  else {
+    buckets.set(baseKey, remaining)
+  }
+}
+
+function acquireInFlightEntry(
+  baseKey: string,
+  inFlight: Map<string, Promise<CoalescedPipelineResult>>,
+  runTransformAndEncode: (signal: AbortSignal) => Promise<CoalescedPipelineResult>,
+  inputBuffer?: Buffer,
+): { slotKey: string, promise: Promise<CoalescedPipelineResult>, state: InFlightState } {
+  if (inputBuffer === undefined) {
+    let promise = inFlight.get(baseKey)
+    let state: InFlightState
+    if (!promise) {
+      const controller = new AbortController()
+      state = { controller, activeWaiters: 0 }
+      promise = runTransformAndEncode(controller.signal)
+      inFlightStates.set(promise, state)
+      inFlight.set(baseKey, promise)
+    }
+    else {
+      state = inFlightStates.get(promise)!
+    }
+    return { slotKey: baseKey, promise, state }
+  }
+
+  let buckets = inFlightBuckets.get(inFlight)
+  if (!buckets) {
+    buckets = new Map<string, InFlightBucketEntry[]>()
+    inFlightBuckets.set(inFlight, buckets)
+  }
+  let entries = buckets.get(baseKey)
+  const existing = entries?.find(entry => entry.inputBuffer.equals(inputBuffer))
+  if (existing) {
+    return { slotKey: existing.slotKey, promise: existing.promise, state: existing.state }
+  }
+
+  const slotKey = entries && entries.length > 0
+    ? `${baseKey}#${nextCoalescingSlotId++}`
+    : baseKey
+  const controller = new AbortController()
+  const state: InFlightState = { controller, activeWaiters: 0 }
+  const promise = runTransformAndEncode(controller.signal)
+  inFlight.set(slotKey, promise)
+  if (!entries) {
+    entries = []
+    buckets.set(baseKey, entries)
+  }
+  entries.push({ slotKey, promise, state, inputBuffer })
+  return { slotKey, promise, state }
+}
+
+interface CoalesceOptions {
+  inFlight?: Map<string, Promise<CoalescedPipelineResult>>
+  attachDisconnectListener: (onDisconnect: () => void) => () => void
+  inputBuffer?: Buffer
+}
 
 async function coalesceTransformAndEncode(
   key: string,
   runTransformAndEncode: (signal: AbortSignal) => Promise<CoalescedPipelineResult>,
-  inFlight: Map<string, Promise<CoalescedPipelineResult>> | undefined,
-  attachDisconnectListener: (onDisconnect: () => void) => () => void,
+  { inFlight, attachDisconnectListener, inputBuffer }: CoalesceOptions,
 ): Promise<CoalescedPipelineResult> {
   if (!inFlight) {
     const controller = new AbortController()
@@ -185,34 +272,24 @@ async function coalesceTransformAndEncode(
     }
   }
 
-  let promise = inFlight.get(key)
-  let state: InFlightState | undefined
-  if (!promise) {
-    const controller = new AbortController()
-    state = { controller, activeWaiters: 0 }
-    promise = runTransformAndEncode(controller.signal)
-    inFlightStates.set(promise, state)
-    inFlight.set(key, promise)
-  }
-  else {
-    state = inFlightStates.get(promise)
-  }
+  const { slotKey, promise, state } = acquireInFlightEntry(
+    key,
+    inFlight,
+    runTransformAndEncode,
+    inputBuffer,
+  )
 
   let waiterRemoved = false
-  if (state) {
-    state.activeWaiters += 1
-  }
+  state.activeWaiters += 1
 
   const detach = attachDisconnectListener(() => {
     if (waiterRemoved) {
       return
     }
     waiterRemoved = true
-    if (state) {
-      state.activeWaiters -= 1
-      if (state.activeWaiters <= 0) {
-        state.controller.abort()
-      }
+    state.activeWaiters -= 1
+    if (state.activeWaiters <= 0) {
+      state.controller.abort()
     }
   })
 
@@ -223,12 +300,11 @@ async function coalesceTransformAndEncode(
     detach()
     if (!waiterRemoved) {
       waiterRemoved = true
-      if (state) {
-        state.activeWaiters -= 1
-      }
+      state.activeWaiters -= 1
     }
-    if (inFlight.get(key) === promise) {
-      inFlight.delete(key)
+    if (inFlight.get(slotKey) === promise) {
+      inFlight.delete(slotKey)
+      removeBucketEntry(inFlight, key, slotKey)
     }
   }
 }
@@ -464,9 +540,9 @@ export async function processPayload(
   const inputBuffer = await readInputBuffer(payload, options.maxInputBytes)
   const inputLength = inputBuffer.length
 
-  const key = buildCoalescingKey(
+  const { key, hasUpstreamEtag } = buildCoalescingKey(
     request,
-    inputBuffer,
+    inputLength,
     upstreamEtag,
     compressionList,
     accept,
@@ -562,7 +638,11 @@ export async function processPayload(
           oriented,
         }
       })
-    }, inFlight, attachDisconnectListener)
+    }, {
+      inFlight,
+      attachDisconnectListener,
+      inputBuffer: hasUpstreamEtag ? undefined : inputBuffer,
+    })
 
     if (result.status === 'bypass') {
       return isHead
