@@ -112,12 +112,17 @@ export interface RembgOptions {
    * @default 'isnet-general-use'
    */
   model: string
-  /** Optional allowlist of permitted `rembg` model names. */
+  /**
+   * Allowlist of permitted `rembg` model names.
+   * @default [model]
+   */
   allowedModels?: string[]
   /** Timeout in milliseconds for `rembg` execution. */
   timeoutMs?: number
   /** Maximum number of concurrent `rembg` processes. */
   concurrency?: number
+  /** Maximum number of queued `rembg` requests waiting for a concurrency slot. */
+  maxQueueSize?: number
   /** Optional HTTP endpoint for a remote `rembg` service. */
   endpoint?: string
 }
@@ -132,6 +137,8 @@ export interface ResolvedFastifyModernImagesOptions {
   maxInputBytes: number
   onLimitExceeded: 'passthrough' | 'error'
   withoutEnlargement: boolean
+  concurrency: number
+  maxQueueSize: number
   rembg: RembgOptions
   compression: Record<ImageFormat, CompressionConfig>
   sharpInputOptions?: sharp.SharpOptions
@@ -185,13 +192,23 @@ export interface FastifyModernImagesOptions {
    * @default true
    */
   withoutEnlargement?: boolean
+  /**
+   * Maximum number of concurrent `sharp` image transformation tasks.
+   * @default 4
+   */
+  concurrency?: number
+  /**
+   * Maximum number of queued `sharp` transformation requests waiting for a concurrency slot.
+   * @default 32
+   */
+  maxQueueSize?: number
   /** AI background removal (`rembg`) configuration. */
   rembg?: Partial<RembgOptions>
   /** Per-format compression configuration overrides keyed by format name. */
   compression?: Partial<Record<ImageFormat, FastifyModernImagesOptionsCompression>>
   /**
    * Options passed to the `sharp(buffer, options)` constructor (e.g. `limitInputPixels`, `failOn`, `sequentialRead`).
-   * @default {}
+   * @default { limitInputPixels: 50_000_000 }
    */
   sharpInputOptions?: sharp.SharpOptions
   /**

@@ -243,4 +243,53 @@ describe('plugin options', () => {
       await pixelPassthroughServer.close()
     }
   })
+
+  it('returns 503 with Cache-Control: no-store when sharp concurrency queue is full', async () => {
+    const busyServer = fastify()
+    busyServer.register(fastifyModernImages, {
+      concurrency: 1,
+      maxQueueSize: 0,
+    })
+    busyServer.register(fastifyStatic, {
+      root: path.join(__dirname, '../example/public'),
+      prefix: '/',
+    })
+    await busyServer.ready()
+
+    try {
+      const results = await Promise.all([
+        busyServer.inject({
+          method: 'GET',
+          url: '/test.jpg?w=100',
+          headers: { accept: 'image/webp' },
+        }),
+        busyServer.inject({
+          method: 'GET',
+          url: '/test.jpg?w=200',
+          headers: { accept: 'image/webp' },
+        }),
+        busyServer.inject({
+          method: 'GET',
+          url: '/test.jpg?w=300',
+          headers: { accept: 'image/webp' },
+        }),
+        busyServer.inject({
+          method: 'GET',
+          url: '/test.jpg?w=400',
+          headers: { accept: 'image/webp' },
+        }),
+      ])
+
+      const okResponses = results.filter(r => r.statusCode === 200)
+      const busyResponses = results.filter(r => r.statusCode === 503)
+      expect(okResponses.length).toBeGreaterThanOrEqual(1)
+      expect(busyResponses.length).toBeGreaterThanOrEqual(1)
+      for (const busy of busyResponses) {
+        expect(busy.headers['cache-control']).toBe('no-store')
+      }
+    }
+    finally {
+      await busyServer.close()
+    }
+  })
 })

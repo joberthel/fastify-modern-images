@@ -7,6 +7,19 @@ import { readStreamCapped, readStreamWithLimit } from '../stream'
 
 const SAFE_REMBG_MODEL_REGEX = /^[a-z0-9][\w-]*$/i
 const MAX_STDERR_BYTES = 64 * 1024
+export const DEFAULT_REMBG_MAX_QUEUE_SIZE = 16
+
+/**
+ * Error thrown when a concurrency limiter's wait queue is full.
+ */
+export class QueueFullError extends Error {
+  readonly statusCode = 503
+
+  constructor(message = 'Image processing queue is full; please retry later') {
+    super(message)
+    this.name = 'QueueFullError'
+  }
+}
 
 export type ConcurrencyLimiter = <T>(fn: () => Promise<T>) => Promise<T>
 
@@ -14,6 +27,7 @@ export interface RemoveBackgroundOptions {
   allowedModels?: string[]
   timeoutMs?: number
   concurrency?: number
+  maxQueueSize?: number
   limiter?: ConcurrencyLimiter
   endpoint?: string
   signal?: AbortSignal
@@ -44,12 +58,12 @@ export function validateRembgModel(model: string, allowedModels?: string[]): voi
   if (!SAFE_REMBG_MODEL_REGEX.test(model)) {
     throw new Error(`Invalid rembg model "${model}"`)
   }
-  if (allowedModels && allowedModels.length > 0 && !allowedModels.includes(model)) {
+  if (allowedModels !== undefined && !allowedModels.includes(model)) {
     throw new Error(`rembg model "${model}" is not in allowedModels`)
   }
 }
 
-export function createConcurrencyLimiter(limit?: number): ConcurrencyLimiter {
+export function createConcurrencyLimiter(limit?: number, maxQueueSize?: number): ConcurrencyLimiter {
   if (limit === undefined || limit <= 0 || !Number.isFinite(limit)) {
     return async fn => fn()
   }
@@ -59,6 +73,9 @@ export function createConcurrencyLimiter(limit?: number): ConcurrencyLimiter {
 
   return async function withLimit<T>(fn: () => Promise<T>): Promise<T> {
     if (activeCount >= limit) {
+      if (maxQueueSize !== undefined && Number.isFinite(maxQueueSize) && maxQueueSize >= 0 && waitQueue.length >= maxQueueSize) {
+        throw new QueueFullError()
+      }
       await new Promise<void>(resolve => waitQueue.push(resolve))
     }
     else {
@@ -79,16 +96,17 @@ export function createConcurrencyLimiter(limit?: number): ConcurrencyLimiter {
   }
 }
 
-const defaultLimiters = new Map<number, ConcurrencyLimiter>()
+const defaultLimiters = new Map<string, ConcurrencyLimiter>()
 
-function getDefaultLimiter(limit: number | undefined): ConcurrencyLimiter {
+function getDefaultLimiter(limit: number | undefined, maxQueueSize: number = DEFAULT_REMBG_MAX_QUEUE_SIZE): ConcurrencyLimiter {
   if (limit === undefined || limit <= 0 || !Number.isFinite(limit)) {
     return async fn => fn()
   }
-  let limiter = defaultLimiters.get(limit)
+  const key = `${limit}:${maxQueueSize}`
+  let limiter = defaultLimiters.get(key)
   if (!limiter) {
-    limiter = createConcurrencyLimiter(limit)
-    defaultLimiters.set(limit, limiter)
+    limiter = createConcurrencyLimiter(limit, maxQueueSize)
+    defaultLimiters.set(key, limiter)
   }
   return limiter
 }
@@ -297,7 +315,7 @@ export async function removeBackground(
   validateRembgModel(model, options?.allowedModels)
   const maxOutputBytes = options?.maxOutputBytes ?? DEFAULT_MAX_INPUT_BYTES
 
-  const runWithLimit = options?.limiter ?? getDefaultLimiter(options?.concurrency)
+  const runWithLimit = options?.limiter ?? getDefaultLimiter(options?.concurrency, options?.maxQueueSize)
 
   return runWithLimit(async () => {
     if (options?.endpoint !== undefined && options.endpoint !== '') {

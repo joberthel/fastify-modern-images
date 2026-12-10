@@ -13,7 +13,7 @@ import type {
   ResolvedFastifyModernImagesOptions,
 } from '../src/index'
 import { describe, expect, it } from 'vitest'
-import fastifyModernImages, { InputLimitExceededError } from '../src/index'
+import fastifyModernImages, { InputLimitExceededError, QueueFullError } from '../src/index'
 
 describe('imageTransformQuerystring types', () => {
   it('allows empty and partial ImageTransformQuerystring objects without required shortcut properties', () => {
@@ -82,12 +82,18 @@ describe('public entrypoint exports', () => {
     expect(resolvedCheck.maxDimension).toBe(4096)
   })
 
-  it('exports InputLimitExceededError as both a runtime class and a type', () => {
+  it('exports InputLimitExceededError and QueueFullError as both runtime classes and types', () => {
     const error: InputLimitExceededError = new InputLimitExceededError('exceeds limit')
 
     expect(error).toBeInstanceOf(Error)
     expect(error).toBeInstanceOf(InputLimitExceededError)
     expect(error.name).toBe('InputLimitExceededError')
     expect(error.message).toBe('exceeds limit')
+
+    const queueError: QueueFullError = new QueueFullError('queue full')
+    expect(queueError).toBeInstanceOf(Error)
+    expect(queueError).toBeInstanceOf(QueueFullError)
+    expect(queueError.name).toBe('QueueFullError')
+    expect(queueError.statusCode).toBe(503)
   })
 })

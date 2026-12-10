@@ -30,8 +30,11 @@ describe('config - resolveOptions', () => {
         allowedModels: ['u2net'],
         timeoutMs: 5000,
         concurrency: 1,
+        maxQueueSize: 4,
         endpoint: 'http://localhost:5000',
       },
+      concurrency: 2,
+      maxQueueSize: 8,
       compression: {
         avif: { enabled: false },
         webp: {
@@ -51,6 +54,10 @@ describe('config - resolveOptions', () => {
 
     expect(resolved.maxDimension).toBe(2048)
     expect(resolved.allowedDimensions).toEqual([320, 640])
+    expect(resolved.concurrency).toBe(2)
+    expect(resolved.maxQueueSize).toBe(8)
+    expect(resolved.rembg.maxQueueSize).toBe(4)
+    expect(resolved.sharpInputOptions?.limitInputPixels).toBe(50_000_000)
     expect(resolved.compression.avif.enabled).toBe(false)
     expect(resolved.compression.webp.quality['7']).toBe(80)
   })
@@ -135,6 +142,8 @@ describe('config - resolveOptions', () => {
     expect(() => resolveOptions({ maxInputBytes: 0 })).toThrow('Invalid maxInputBytes option')
     expect(() => resolveOptions({ maxInputBytes: Number.POSITIVE_INFINITY })).toThrow('Invalid maxInputBytes option')
     expect(() => resolveOptions({ withoutEnlargement: 'true' as never })).toThrow('Invalid withoutEnlargement option')
+    expect(() => resolveOptions({ concurrency: 0 })).toThrow('Invalid concurrency option')
+    expect(() => resolveOptions({ maxQueueSize: -1 })).toThrow('Invalid maxQueueSize option')
     expect(() => resolveOptions({ sharpInputOptions: 'bad' as never })).toThrow('Invalid sharpInputOptions option')
     expect(() => resolveOptions({ verifyRequest: true as never })).toThrow('Invalid verifyRequest option')
 
@@ -157,6 +166,9 @@ describe('config - resolveOptions', () => {
       rembg: { concurrency: 1.5 },
     })).toThrow('Invalid rembg.concurrency option')
     expect(() => resolveOptions({
+      rembg: { maxQueueSize: -1 },
+    })).toThrow('Invalid rembg.maxQueueSize option')
+    expect(() => resolveOptions({
       rembg: { endpoint: '' },
     })).toThrow('Invalid rembg.endpoint option')
   })
@@ -164,6 +176,29 @@ describe('config - resolveOptions', () => {
   it('should default onLimitExceeded to error and allow passthrough', () => {
     expect(resolveOptions({}).onLimitExceeded).toBe('error')
     expect(resolveOptions({ onLimitExceeded: 'passthrough' }).onLimitExceeded).toBe('passthrough')
+  })
+
+  it('defaults rembg.allowedModels to [model] and sets bounded concurrency and pixel defaults', () => {
+    const defaults = resolveOptions({})
+    expect(defaults.rembg.allowedModels).toEqual(['isnet-general-use'])
+    expect(defaults.concurrency).toBe(4)
+    expect(defaults.maxQueueSize).toBe(32)
+    expect(defaults.rembg.maxQueueSize).toBe(16)
+    expect(defaults.sharpInputOptions).toEqual({ limitInputPixels: 50_000_000 })
+
+    const customModel = resolveOptions({
+      rembg: { enabled: true, model: 'u2net' },
+    })
+    expect(customModel.rembg.allowedModels).toEqual(['u2net'])
+
+    const customAllowed = resolveOptions({
+      rembg: {
+        enabled: true,
+        model: 'u2net',
+        allowedModels: ['u2net', 'isnet'],
+      },
+    })
+    expect(customAllowed.rembg.allowedModels).toEqual(['u2net', 'isnet'])
   })
 })
 

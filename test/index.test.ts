@@ -110,25 +110,51 @@ describe('fastifyModernImages unit tests - passthrough and input', () => {
   it('calls removeBackground with default and custom model when rembg is enabled and ai/a query is set', async () => {
     const spy = vi.spyOn(rembg, 'removeBackground').mockResolvedValue(Buffer.from('no-bg'))
     const onSend = await registerPlugin({
-      rembg: { enabled: true, model: 'u2net' },
+      rembg: {
+        enabled: true,
+        model: 'u2net',
+        allowedModels: ['u2net', 'isnet'],
+      },
     })
 
     await onSend(createRequest({
       query: { ai: '' },
     }), createReply(), Buffer.from('raw'))
     expect(spy).toHaveBeenCalledWith(Buffer.from('raw'), 'u2net', expect.objectContaining({
+      allowedModels: ['u2net', 'isnet'],
       timeoutMs: 30_000,
       concurrency: 2,
+      maxQueueSize: 16,
     }))
 
     await onSend(createRequest({
       query: { a: 'isnet' },
     }), createReply(), Buffer.from('raw'))
     expect(spy).toHaveBeenCalledWith(Buffer.from('raw'), 'isnet', expect.objectContaining({
+      allowedModels: ['u2net', 'isnet'],
       timeoutMs: 30_000,
       concurrency: 2,
+      maxQueueSize: 16,
     }))
     spy.mockRestore()
+  })
+
+  it('defaults rembg.allowedModels to [model] and rejects unlisted models', async () => {
+    const onSend = await registerPlugin({
+      rembg: { enabled: true, model: 'u2net' },
+    })
+    const input = Buffer.from('original-image')
+    const request = createRequest({
+      query: { ai: 'isnet' },
+    })
+    const result = await onSend(request, createReply(), input)
+
+    expect(result).toBe(input)
+    expect(request.log.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'rembg model "isnet" is not in allowedModels',
+      }),
+    )
   })
 
   it('measures reduction against original inputLength before removeBackground', async () => {

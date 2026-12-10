@@ -7,6 +7,7 @@ import { resolveOptions } from '../src/config'
 import * as negotiation from '../src/negotiation'
 import { computeDerivedEtag } from '../src/negotiation'
 import { InputLimitExceededError, isFatalInputLimitError, processedReplies, processPayload } from '../src/pipeline'
+import { createConcurrencyLimiter, QueueFullError } from '../src/providers/rembg'
 import { normalizeTransformParams, parseQuality } from '../src/validation'
 
 const { sharpMock, removeBackgroundMock, readStreamWithLimitMock } = vi.hoisted(() => ({
@@ -1377,6 +1378,84 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
 
     expect(reply2.code).toHaveBeenCalledWith(304)
     expect(result).toBeInstanceOf(Readable)
+  })
+
+  it('propagates QueueFullError with Cache-Control: no-store when sharpLimiter queue is full', async () => {
+    const options = resolveOptions({})
+    const sharpLimiter = createConcurrencyLimiter(1, 0)
+    let releaseFirst!: () => void
+    const firstGate = new Promise<Buffer>((resolve) => {
+      releaseFirst = () => resolve(Buffer.from('encoded'))
+    })
+
+    sharpMock.mockReturnValueOnce({
+      metadata: vi.fn().mockResolvedValue({ width: 100, height: 100, format: 'jpeg' }),
+      autoOrient: vi.fn().mockReturnThis(),
+      toFormat: vi.fn().mockReturnValue({
+        toBuffer: vi.fn().mockReturnValue(firstGate),
+      }),
+    })
+
+    const headers1 = new Map<string, unknown>([
+      ['content-type', 'image/jpeg'],
+    ])
+    const reply1 = {
+      header: vi.fn((k: string, v: unknown) => headers1.set(k.toLowerCase(), v)),
+      getHeader: vi.fn((k: string) => headers1.get(k.toLowerCase())),
+      removeHeader: vi.fn((k: string) => headers1.delete(k.toLowerCase())),
+    }
+    const headers2 = new Map<string, unknown>([
+      ['content-type', 'image/jpeg'],
+    ])
+    const reply2 = {
+      header: vi.fn((k: string, v: unknown) => headers2.set(k.toLowerCase(), v)),
+      getHeader: vi.fn((k: string) => headers2.get(k.toLowerCase())),
+      removeHeader: vi.fn((k: string) => headers2.delete(k.toLowerCase())),
+    }
+
+    const p1 = processPayload(
+      {
+        raw: { url: '/a.jpg' },
+        headers: { accept: 'image/webp' },
+        query: {},
+        log: {
+          info: vi.fn(),
+          warn: vi.fn(),
+          error: vi.fn(),
+        },
+      } as never,
+      reply1 as never,
+      Buffer.from('image-a'),
+      options,
+      undefined,
+      undefined,
+      false,
+      sharpLimiter,
+    )
+
+    await vi.waitFor(() => {
+      expect(sharpMock).toHaveBeenCalledTimes(1)
+    })
+
+    const req2 = {
+      raw: { url: '/b.jpg' },
+      headers: { accept: 'image/webp' },
+      query: {},
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    }
+    await expect(
+      processPayload(req2 as never, reply2 as never, Buffer.from('image-b'), options, undefined, undefined, false, sharpLimiter),
+    ).rejects.toBeInstanceOf(QueueFullError)
+
+    expect(headers2.get('cache-control')).toBe('no-store')
+    expect(req2.log.warn).toHaveBeenCalledTimes(1)
+
+    releaseFirst()
+    await expect(p1).resolves.toEqual(Buffer.from('encoded'))
   })
 
   it('strips body to empty Readable on HEAD for early no-format, bypass, post-metadata no-format, and error fallbacks', async () => {

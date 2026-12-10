@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import sharp from 'sharp'
 import { appendVaryHeader, computeDerivedEtag, getBestFormat, isMediaTypeAccepted, isStream, matchesIfNoneMatch } from './negotiation'
-import { removeBackground, validateRembgModel } from './providers/rembg'
+import { QueueFullError, removeBackground, validateRembgModel } from './providers/rembg'
 import { readStreamWithLimit } from './stream'
 import { isNonEmptyString, isTransparentBackground, normalizeTransformParams, parseQuality } from './validation'
 
@@ -394,6 +394,7 @@ export async function processPayload(
   inFlight?: Map<string, Promise<CoalescedPipelineResult>>,
   rembgLimiter?: ConcurrencyLimiter,
   isHead: boolean = false,
+  sharpLimiter?: ConcurrencyLimiter,
 ): Promise<unknown> {
   reply.header('Vary', appendVaryHeader(reply.getHeader('Vary'), 'Accept'))
 
@@ -514,6 +515,7 @@ export async function processPayload(
             allowedModels: options.rembg.allowedModels,
             timeoutMs: options.rembg.timeoutMs,
             concurrency: options.rembg.concurrency,
+            maxQueueSize: options.rembg.maxQueueSize,
             limiter: rembgLimiter,
             endpoint: options.rembg.endpoint,
             maxOutputBytes: options.maxInputBytes,
@@ -521,41 +523,45 @@ export async function processPayload(
           })
         : inputBuffer
 
-      const instance = sharp(buffer, options.sharpInputOptions)
+      const runSharp = sharpLimiter ?? (async <T>(fn: () => Promise<T>) => fn())
 
-      if (params.trim) {
-        instance.trim()
-      }
+      return runSharp(async () => {
+        const instance = sharp(buffer, options.sharpInputOptions)
 
-      const metadata = await instance.metadata()
-      if (metadata.pages !== undefined && metadata.pages > 1) {
-        return { status: 'bypass' }
-      }
-      const flattened = shouldFlattenBackground(params.background)
-      const format = getBestFormat(accept, metadata, compressionList, flattened)
+        if (params.trim) {
+          instance.trim()
+        }
 
-      if (format === undefined) {
-        return { status: 'no-format' }
-      }
+        const metadata = await instance.metadata()
+        if (metadata.pages !== undefined && metadata.pages > 1) {
+          return { status: 'bypass' }
+        }
+        const flattened = shouldFlattenBackground(params.background)
+        const format = getBestFormat(accept, metadata, compressionList, flattened)
 
-      const quality = parseQuality(request.query.quality ?? request.query.q, format.quality, options.quality)
-      const derivedEtag = typeof upstreamEtag === 'string' && upstreamEtag.length > 0
-        ? computeDerivedEtag(upstreamEtag, format.format, quality, params, aiModel)
-        : undefined
+        if (format === undefined) {
+          return { status: 'no-format' }
+        }
 
-      applySharpTransforms(instance, params, options)
-      const output = await instance.toFormat(format.format, { ...format.options, quality }).toBuffer()
-      const oriented = metadata.orientation !== undefined && metadata.orientation > 1
+        const quality = parseQuality(request.query.quality ?? request.query.q, format.quality, options.quality)
+        const derivedEtag = typeof upstreamEtag === 'string' && upstreamEtag.length > 0
+          ? computeDerivedEtag(upstreamEtag, format.format, quality, params, aiModel)
+          : undefined
 
-      return {
-        status: 'ok',
-        output,
-        format,
-        quality,
-        derivedEtag,
-        metadataFormat: metadata.format,
-        oriented,
-      }
+        applySharpTransforms(instance, params, options)
+        const output = await instance.toFormat(format.format, { ...format.options, quality }).toBuffer()
+        const oriented = metadata.orientation !== undefined && metadata.orientation > 1
+
+        return {
+          status: 'ok',
+          output,
+          format,
+          quality,
+          derivedEtag,
+          metadataFormat: metadata.format,
+          oriented,
+        }
+      })
     }, inFlight, attachDisconnectListener)
 
     if (result.status === 'bypass') {
@@ -589,6 +595,11 @@ export async function processPayload(
     return sendEncodedReply(request, reply, output, format, quality, inputLength, derivedEtag, isHead)
   }
   catch (err) {
+    if (err instanceof QueueFullError) {
+      request.log.warn(err)
+      reply.header('Cache-Control', 'no-store')
+      throw err
+    }
     if (isFatalInputLimitError(err)) {
       if (options.onLimitExceeded === 'passthrough') {
         request.log.warn(err)

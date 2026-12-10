@@ -5,7 +5,7 @@ import fp from 'fastify-plugin'
 import { resolveOptions } from './config'
 import { validatePayload } from './negotiation'
 import { InputLimitExceededError as PipelineInputLimitExceededError, processedReplies, processPayload, toHeadPayload } from './pipeline'
-import { createConcurrencyLimiter } from './providers/rembg'
+import { createConcurrencyLimiter, QueueFullError as RembgQueueFullError } from './providers/rembg'
 import { matchesUrlPattern } from './validation'
 
 async function fastifyModernImages(
@@ -15,7 +15,8 @@ async function fastifyModernImages(
   const options = resolveOptions(opts)
   const contentTypes = new Set(Object.values(options.compression).map(item => item.contentType.trim().toLowerCase()))
   const inFlight = new Map<string, Promise<CoalescedPipelineResult>>()
-  const rembgLimiter = createConcurrencyLimiter(options.rembg.concurrency)
+  const rembgLimiter = createConcurrencyLimiter(options.rembg.concurrency, options.rembg.maxQueueSize)
+  const sharpLimiter = createConcurrencyLimiter(options.concurrency, options.maxQueueSize)
   const headRequests = new WeakSet<FastifyRequest>()
 
   fastify.addHook('onRequest', async (request: FastifyRequest<Types.ImageTransformRequest>) => {
@@ -51,7 +52,7 @@ async function fastifyModernImages(
         : payload
     }
 
-    return processPayload(request, reply, payload, options, inFlight, rembgLimiter, isHead)
+    return processPayload(request, reply, payload, options, inFlight, rembgLimiter, isHead, sharpLimiter)
   })
 }
 
@@ -72,8 +73,10 @@ namespace fastifyModernImages {
   // eslint-disable-next-line ts/no-deprecated
   export type MinifyRequest = Types.MinifyRequest
   export type InputLimitExceededError = PipelineInputLimitExceededError
+  export type QueueFullError = RembgQueueFullError
   /* v8 ignore start */
   export const InputLimitExceededError = PipelineInputLimitExceededError
+  export const QueueFullError = RembgQueueFullError
 }
 /* v8 ignore stop */
 
@@ -85,6 +88,8 @@ fp(fastifyModernImages, {
 // Expose named export for Node.js ESM cjs-module-lexer static analysis alongside `export =`
 // eslint-disable-next-line ts/no-unsafe-member-access
 module.exports.InputLimitExceededError = PipelineInputLimitExceededError
+// eslint-disable-next-line ts/no-unsafe-member-access
+module.exports.QueueFullError = RembgQueueFullError
 
 // eslint-disable-next-line no-restricted-syntax
 export = fastifyModernImages
