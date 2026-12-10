@@ -385,6 +385,91 @@ describe('pipeline - request coalescing', () => {
     expect(inFlight.size).toBe(0)
   })
 
+  it('skips Buffer.equals when no matching request is in flight and coalesces matching concurrent buffers without ETag', async () => {
+    const options = resolveOptions({})
+    const inFlight = new Map<string, Promise<CoalescedPipelineResult>>()
+
+    const bufferA1 = Buffer.from('alpha-image-1')
+    const bufferB1 = Buffer.from('bravo-image-2')
+    const bufferB2 = Buffer.from('bravo-image-2')
+    const encodedA = Buffer.from('encoded-a')
+    const encodedB = Buffer.from('encoded-b')
+
+    const equalsSpy = vi.spyOn(Buffer.prototype, 'equals')
+
+    const deferredSingle = createDeferred<Buffer>()
+    sharpMock.mockReturnValueOnce({
+      metadata: vi.fn().mockResolvedValue({ width: 100, height: 100, format: 'jpeg' }),
+      autoOrient: vi.fn().mockReturnThis(),
+      toFormat: vi.fn().mockReturnValue({
+        toBuffer: vi.fn().mockReturnValue(deferredSingle.promise),
+      }),
+    })
+    const singleReq = {
+      raw: { url: '/single.jpg' },
+      headers: { accept: 'image/avif' },
+      query: {},
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    }
+    const singlePromise = processPayload(singleReq as never, createMockReply() as never, bufferA1, options, inFlight)
+    await vi.waitFor(() => expect(sharpMock).toHaveBeenCalledTimes(1))
+    expect(equalsSpy).not.toHaveBeenCalled()
+    deferredSingle.resolve(encodedA)
+    await singlePromise
+
+    sharpMock.mockClear()
+    const deferredA = createDeferred<Buffer>()
+    const deferredB = createDeferred<Buffer>()
+    let callCount = 0
+    sharpMock.mockImplementation(() => {
+      callCount++
+      const targetPromise = callCount === 1
+        ? deferredA.promise
+        : deferredB.promise
+      return {
+        metadata: vi.fn().mockResolvedValue({ width: 100, height: 100, format: 'jpeg' }),
+        autoOrient: vi.fn().mockReturnThis(),
+        resize: vi.fn().mockReturnThis(),
+        toFormat: vi.fn().mockReturnValue({
+          toBuffer: vi.fn().mockReturnValue(targetPromise),
+        }),
+      }
+    })
+
+    const makeReq = () => ({
+      raw: { url: '/avatar.jpg?w=64' },
+      headers: { accept: 'image/avif' },
+      query: { w: '64' },
+      log: {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    })
+
+    const pA = processPayload(makeReq() as never, createMockReply() as never, bufferA1, options, inFlight)
+    const pB1 = processPayload(makeReq() as never, createMockReply() as never, bufferB1, options, inFlight)
+    const pB2 = processPayload(makeReq() as never, createMockReply() as never, bufferB2, options, inFlight)
+
+    await vi.waitFor(() => {
+      expect(sharpMock).toHaveBeenCalledTimes(2)
+    })
+    expect(equalsSpy).toHaveBeenCalled()
+
+    deferredA.resolve(encodedA)
+    deferredB.resolve(encodedB)
+    const [resA, resB1, resB2] = await Promise.all([pA, pB1, pB2])
+    expect(resA).toBe(encodedA)
+    expect(resB1).toBe(encodedB)
+    expect(resB2).toBe(encodedB)
+    expect(inFlight.size).toBe(0)
+    equalsSpy.mockRestore()
+  })
+
   it('coalesces removeBackground for concurrent identical requests with ?ai=...', async () => {
     const options = resolveOptions({
       rembg: { enabled: true },
