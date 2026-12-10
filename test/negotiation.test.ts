@@ -280,6 +280,17 @@ describe('negotiation - computeDerivedEtag & matchesIfNoneMatch', () => {
     expect(allowedMatch).not.toBe(omitted)
   })
 
+  it('produces the same ETag regardless of fit and position when no resize occurs', () => {
+    const base = computeDerivedEtag('"abc"', 'webp', 80, {})
+    const withUnusedFitPos = computeDerivedEtag('"abc"', 'webp', 80, { fit: 'contain', position: 'top' })
+    const withDisallowedDim = computeDerivedEtag('"abc"', 'webp', 80, { w: '50', fit: 'contain', position: 'top' }, undefined, undefined, [40])
+    const withActiveResize = computeDerivedEtag('"abc"', 'webp', 80, { w: '40', fit: 'contain', position: 'top' }, undefined, undefined, [40])
+
+    expect(withUnusedFitPos).toBe(base)
+    expect(withDisallowedDim).toBe(base)
+    expect(withActiveResize).not.toBe(base)
+  })
+
   it('matches If-None-Match headers with weak comparison, lists, and wildcard', () => {
     const etag = 'W/"xyz123"'
     expect(matchesIfNoneMatch(undefined, etag)).toBe(false)

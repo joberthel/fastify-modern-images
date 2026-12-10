@@ -52,7 +52,13 @@ async function fastifyModernImages(
         : payload
     }
 
-    return processPayload(request, reply, payload, options, inFlight, rembgLimiter, isHead, sharpLimiter)
+    return processPayload(request, reply, payload, {
+      options,
+      inFlight,
+      rembgLimiter,
+      sharpLimiter,
+      isHead,
+    })
   })
 }
 

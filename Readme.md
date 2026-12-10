@@ -32,7 +32,7 @@ Serving unoptimized JPEG and PNG assets wastes bandwidth and hurts Core Web Vita
 ## Features
 
 - **Automatic Content Negotiation:** Selects `avif`, `webp`, `jpeg`, or `png` using RFC-compliant `Accept` header `q`-factor weights and configurable format priorities.
-- **Transparency & Lossless Awareness:** Preserves alpha channels automatically, prevents opaque PNGs from silently converting to lossy JPEGs unless explicitly requested or flattened, and bypasses animated/multi-page images untouched.
+- **Transparency & Lossless Awareness:** Preserves alpha channels automatically, prevents opaque PNGs from silently converting to lossy JPEGs unless explicitly requested or flattened, supports lossless truecolor PNG output via `compression.png.options.palette = false`, and bypasses animated/multi-page images untouched.
 - **On-the-Fly URL Transformations:** Resize (`width`/`height`), crop/pad (`fit`, `position`, `background`), rotate (`rotation`), adjust compression (`quality`), and trim borders (`trim`) via full or single-letter query parameters.
 - **EXIF Auto-Orientation:** Automatically orients images based on their EXIF orientation tag before stripping metadata on output.
 - **Early `304 Not Modified` & Derived ETags:** Computes deterministic weak ETags (`W/"..."`) from upstream ETags and transform parameters, short-circuiting `304` responses and destroying unread streams before invoking `sharp` or `rembg`.
@@ -44,7 +44,7 @@ Serving unoptimized JPEG and PNG assets wastes bandwidth and hurts Core Web Vita
 
 | Plugin Version | Fastify Version | Node.js Version |
 | :--- | :--- | :--- |
-| `0.7.x` and above | `5.x` | `>= 20.0.0` |
+| `0.7.x` and above | `5.x` | `>= 22.12.0` |
 | `0.2.x` – `0.6.x` | `4.x` | `>= 18.0.0` |
 | `0.1.x` | `3.x` | `>= 14.0.0` |
 
@@ -59,7 +59,7 @@ pnpm add fastify-modern-images
 ```
 
 > [!NOTE]
-> Requires **Node.js `>= 20.0.0`** and **`fastify` `^5.0.0`** as a peer dependency.
+> Requires **Node.js `>= 22.12.0`** and **`fastify` `^5.0.0`** as a peer dependency.
 
 ## Usage
 
@@ -452,6 +452,19 @@ Per-format compression configuration overrides. Deep-merged with the built-in fo
 | **`webp`** (`3`) | `93` | `89` | **`84`** | `79` | `74` | `69` | `48` | `38` | `32` |
 | **`jpeg`** (`2`) | `95` | `90` | **`85`** | `80` | `75` | `70` | `60` | `50` | `40` |
 | **`png`** (`1`) | `87` | `78` | **`72`** | `68` | `63` | `61` | `55` | `52` | `48` |
+
+> [!NOTE]
+> In `sharp`, passing a `quality` value to the PNG encoder enables **lossy 8-bit palette quantization** (`isPalette: true` via `libimagequant`) by default. To preserve lossless truecolor PNGs instead of palette-quantized PNGs, set `palette: false` in `compression.png.options`:
+>
+> ```ts
+> await app.register(fastifyModernImages, {
+>   compression: {
+>     png: {
+>       options: { palette: false },
+>     },
+>   },
+> })
+> ```
 
 ## Maintainers
 

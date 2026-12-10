@@ -8,14 +8,19 @@ import fastifyModernImages from '../src'
 
 describe('request logging', () => {
   let server: FastifyInstance
-  const infoMessages: string[] = []
+  const infoEntries: Array<{ fields: Record<string, unknown>, message?: string }> = []
 
   beforeAll(async () => {
     server = fastify()
     server.addHook('onRequest', async (request) => {
       vi.spyOn(request.log, 'info').mockImplementation((...args: unknown[]) => {
-        if (typeof args[0] === 'string') {
-          infoMessages.push(args[0])
+        if (typeof args[0] === 'object' && args[0] !== null) {
+          infoEntries.push({
+            fields: args[0] as Record<string, unknown>,
+            message: typeof args[1] === 'string'
+              ? args[1]
+              : undefined,
+          })
         }
       })
     })
@@ -31,8 +36,8 @@ describe('request logging', () => {
     await server.close()
   })
 
-  it('logs conversion summary without a stray trailing parenthesis', async () => {
-    infoMessages.length = 0
+  it('logs structured metadata object for image transformations', async () => {
+    infoEntries.length = 0
 
     const res = await server.inject({
       method: 'GET',
@@ -43,9 +48,13 @@ describe('request logging', () => {
     })
 
     expect(res.statusCode).toBe(200)
-    const conversionLog = infoMessages.find(msg => msg.startsWith('Input: '))
-    expect(conversionLog).toBeDefined()
-    expect(conversionLog).toMatch(/^Input: image\/jpeg, Output: image\/webp, Quality: \d+, Reduction: -?\d+%$/)
-    expect(conversionLog).not.toMatch(/\)$/)
+    const entry = infoEntries.find(item => item.message === 'image transformed')
+    expect(entry).toBeDefined()
+    expect(entry?.fields).toEqual({
+      inputType: 'image/jpeg',
+      outputType: 'image/webp',
+      quality: 84,
+      reductionPct: expect.any(Number),
+    })
   })
 })

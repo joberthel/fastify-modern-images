@@ -242,6 +242,23 @@ describe('validation helpers', () => {
       expect(normalizeTransformParams({ width: '500', height: '' }, 500)).toMatchObject({
         width: 500,
         height: null,
+        fit: 'cover',
+        position: 'centre',
+      })
+    })
+
+    it('omits fit and position when no resize dimensions are active', () => {
+      expect(normalizeTransformParams({ fit: 'contain', position: 'top' })).toMatchObject({
+        width: null,
+        height: null,
+        fit: undefined,
+        position: undefined,
+      })
+      expect(normalizeTransformParams({ width: '50', fit: 'contain', position: 'top' }, undefined, [100])).toMatchObject({
+        width: null,
+        height: null,
+        fit: undefined,
+        position: undefined,
       })
     })
   })
