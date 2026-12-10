@@ -24,40 +24,23 @@ export interface ProcessPayloadContext {
 }
 
 function createDisconnectListener(
-  request: FastifyRequest<ImageTransformRequest>,
   reply: FastifyReply,
 ): (onDisconnect: () => void) => () => void {
-  const rawRequest = request.raw as {
-    on?: (event: string, listener: () => void) => void
-    off?: (event: string, listener: () => void) => void
-    removeListener?: (event: string, listener: () => void) => void
-    destroyed?: boolean
-    complete?: boolean
-  } | undefined
-
   return (onDisconnect: () => void): (() => void) => {
-    const onRequestClose = () => {
-      if (rawRequest?.destroyed === true || rawRequest?.complete === false || reply.raw?.writableEnded !== true) {
+    const onClose = () => {
+      if (!reply.raw.writableFinished) {
         onDisconnect()
       }
     }
 
-    if (rawRequest?.destroyed === true) {
+    if (reply.raw.destroyed) {
       onDisconnect()
       return () => {}
     }
 
-    if (typeof rawRequest?.on === 'function') {
-      rawRequest.on('close', onRequestClose)
-    }
-
+    reply.raw.once('close', onClose)
     return () => {
-      if (typeof rawRequest?.off === 'function') {
-        rawRequest.off('close', onRequestClose)
-      }
-      else if (typeof rawRequest?.removeListener === 'function') {
-        rawRequest.removeListener('close', onRequestClose)
-      }
+      reply.raw.off('close', onClose)
     }
   }
 }
@@ -152,7 +135,7 @@ async function executeTransformPipeline(input: ExecutePipelineInput): Promise<un
       async signal => transform({ ...input, signal }),
       {
         inFlight,
-        attachDisconnectListener: createDisconnectListener(request, reply),
+        attachDisconnectListener: createDisconnectListener(reply),
         inputBuffer: hasUpstreamEtag ? undefined : inputBuffer,
       },
     )

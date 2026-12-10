@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import fastifyModernImages from '../src/index'
@@ -52,6 +53,7 @@ function createReply(contentType = 'image/jpeg') {
   ])
   return {
     statusCode: 200,
+    raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
     getHeader: vi.fn((key: string) => headers.get(key.toLowerCase())),
     header: vi.fn((key: string, val: unknown) => {
       headers.set(key.toLowerCase(), val)

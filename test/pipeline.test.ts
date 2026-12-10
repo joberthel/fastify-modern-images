@@ -98,6 +98,7 @@ describe('pipeline - 304 Not Modified short-circuit', () => {
     headers.set('accept-ranges', 'bytes')
 
     return {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       code: vi.fn().mockReturnThis(),
       header: vi.fn((key: string, val: unknown) => {
         headers.set(key.toLowerCase(), val)
@@ -302,6 +303,7 @@ describe('pipeline - request coalescing', () => {
     headers.set('content-type', 'image/jpeg')
 
     return {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       code: vi.fn().mockReturnThis(),
       header: vi.fn((key: string, val: unknown) => {
         headers.set(key.toLowerCase(), val)
@@ -589,7 +591,7 @@ describe('pipeline - request coalescing', () => {
     expect(inFlight.size).toBe(0)
   })
 
-  it('aborts removeBackground signal when request.raw emits close before completion and cleans up listener', async () => {
+  it('aborts removeBackground signal when reply.raw emits close before completion and cleans up listener', async () => {
     const options = resolveOptions({
       rembg: { enabled: true },
     })
@@ -605,14 +607,13 @@ describe('pipeline - request coalescing', () => {
       return rembgPromise
     })
 
-    const rawReq = Object.assign(new EventEmitter(), {
-      url: '/photo.png?ai=u2net',
+    const rawReply = Object.assign(new EventEmitter(), {
+      writableFinished: false,
       destroyed: false,
-      complete: false,
     })
 
     const req = {
-      raw: rawReq,
+      raw: { url: '/photo.png?ai=u2net' },
       headers: { accept: 'image/avif' },
       query: { ai: 'u2net' },
       log: {
@@ -624,7 +625,7 @@ describe('pipeline - request coalescing', () => {
 
     const reply = {
       ...createMockReply('"etag-1"'),
-      raw: { writableEnded: false },
+      raw: rawReply,
     }
 
     const pending = processPayload(req as never, reply as never, inputBuffer, options)
@@ -635,21 +636,20 @@ describe('pipeline - request coalescing', () => {
 
     expect(capturedSignal).toBeInstanceOf(AbortSignal)
     expect(capturedSignal?.aborted).toBe(false)
-    expect(rawReq.listenerCount('close')).toBe(1)
+    expect(rawReply.listenerCount('close')).toBe(1)
 
-    rawReq.destroyed = true
-    rawReq.emit('close')
-    rawReq.emit('close')
+    rawReply.destroyed = true
+    rawReply.emit('close')
 
     expect(capturedSignal?.aborted).toBe(true)
 
     rejectRembg(new DOMException('The operation was aborted.', 'AbortError'))
     const result = await pending
     expect(result).toBe(inputBuffer)
-    expect(rawReq.listenerCount('close')).toBe(0)
+    expect(rawReply.listenerCount('close')).toBe(0)
   })
 
-  it('aborts immediately when request.raw is already destroyed and cleans up removeListener-only streams', async () => {
+  it('aborts immediately when reply.raw is already destroyed and ignores close when writableFinished is true', async () => {
     const options = resolveOptions({
       rembg: { enabled: true },
     })
@@ -661,8 +661,12 @@ describe('pipeline - request coalescing', () => {
       throw new DOMException('Aborted', 'AbortError')
     })
 
-    const destroyedReq = {
-      raw: { url: '/photo.png?ai=isnet-general-use', destroyed: true },
+    const destroyedReply = {
+      ...createMockReply('"etag-1"'),
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: true }),
+    }
+    const req = {
+      raw: { url: '/photo.png?ai=isnet-general-use' },
       headers: { accept: 'image/avif' },
       query: { ai: '' },
       log: {
@@ -671,42 +675,11 @@ describe('pipeline - request coalescing', () => {
         error: vi.fn(),
       },
     }
-    const res1 = await processPayload(destroyedReq as never, createMockReply('"etag-1"') as never, inputBuffer, options)
+    const res1 = await processPayload(req as never, destroyedReply as never, inputBuffer, options)
     expect(capturedSignal?.aborted).toBe(true)
     expect(res1).toBe(inputBuffer)
 
-    const legacyEmitter = new EventEmitter() as EventEmitter & { off?: unknown }
-    legacyEmitter.off = undefined
-    const removeListenerSpy = vi.spyOn(legacyEmitter, 'removeListener')
-    const encodedBuffer = Buffer.from('encoded-avif')
-
-    removeBackgroundMock.mockResolvedValueOnce(Buffer.from('rembg-png'))
-    sharpMock.mockReturnValueOnce({
-      metadata: vi.fn().mockResolvedValue({ width: 100, height: 100, format: 'png' }),
-      autoOrient: vi.fn().mockReturnThis(),
-      toFormat: vi.fn().mockReturnValue({
-        toBuffer: vi.fn().mockResolvedValue(encodedBuffer),
-      }),
-    })
-
-    const legacyReq = {
-      raw: Object.assign(legacyEmitter, { url: '/photo.png?ai=isnet-general-use', destroyed: false, complete: true }),
-      headers: { accept: 'image/avif' },
-      query: { ai: '' },
-      log: {
-        info: vi.fn(),
-        warn: vi.fn(),
-        error: vi.fn(),
-      },
-    }
-    const res2 = await processPayload(legacyReq as never, createMockReply('"etag-1"') as never, inputBuffer, {
-      options,
-      inFlight: new Map<string, Promise<CoalescedPipelineResult>>(),
-    })
-    expect(res2).toBe(encodedBuffer)
-    expect(removeListenerSpy).toHaveBeenCalledWith('close', expect.any(Function))
-
-    // Normal close after reply.raw.writableEnded === true does not abort signal
+    // Normal close after reply.raw.writableFinished === true does not abort signal
     let finishedSignal: AbortSignal | undefined
     let rejectPending!: (err: unknown) => void
     removeBackgroundMock.mockImplementationOnce(async (_buf: Buffer, _model: string, opts?: { signal?: AbortSignal }) => {
@@ -715,32 +688,17 @@ describe('pipeline - request coalescing', () => {
         rejectPending = reject
       })
     })
-    const finishedRaw = Object.assign(new EventEmitter(), {
-      url: '/photo.png?ai=isnet-general-use',
+    const finishedRawReply = Object.assign(new EventEmitter(), {
+      writableFinished: true,
       destroyed: false,
-      complete: true,
     })
     const finishedReply = {
       ...createMockReply('"etag-1"'),
-      raw: { writableEnded: true },
+      raw: finishedRawReply,
     }
-    const pendingFinished = processPayload(
-      {
-        raw: finishedRaw,
-        headers: { accept: 'image/avif' },
-        query: { ai: '' },
-        log: {
-          info: vi.fn(),
-          warn: vi.fn(),
-          error: vi.fn(),
-        },
-      } as never,
-      finishedReply as never,
-      inputBuffer,
-      options,
-    )
+    const pendingFinished = processPayload(req as never, finishedReply as never, inputBuffer, options)
     await vi.waitFor(() => expect(finishedSignal).toBeDefined())
-    finishedRaw.emit('close')
+    finishedRawReply.emit('close')
     expect(finishedSignal?.aborted).toBe(false)
     rejectPending(new Error('done'))
     await pendingFinished
@@ -774,6 +732,7 @@ describe('pipeline - animated / multi-page image bypass', () => {
       },
     }
     const reply = {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       getHeader: vi.fn((key: string) => (key.toLowerCase() === 'content-type'
         ? 'image/webp'
         : undefined)),
@@ -815,7 +774,7 @@ describe('pipeline - coalesced request disconnect handling', () => {
     ])
 
     return {
-      raw: { writableEnded: false },
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       code: vi.fn().mockReturnThis(),
       type: vi.fn().mockReturnThis(),
       header: vi.fn((key: string, val: unknown) => {
@@ -854,19 +813,8 @@ describe('pipeline - coalesced request disconnect handling', () => {
       }),
     })
 
-    const leaderRaw = Object.assign(new EventEmitter(), {
-      url: '/photo.png?ai=1',
-      destroyed: false,
-      complete: true,
-    })
-    const followerRaw = Object.assign(new EventEmitter(), {
-      url: '/photo.png?ai=1',
-      destroyed: false,
-      complete: true,
-    })
-
     const leaderReq = {
-      raw: leaderRaw,
+      raw: { url: '/photo.png?ai=1' },
       headers: { accept: 'image/avif,image/webp,*/*' },
       query: { ai: '1' },
       log: {
@@ -876,7 +824,7 @@ describe('pipeline - coalesced request disconnect handling', () => {
       },
     }
     const followerReq = {
-      raw: followerRaw,
+      raw: { url: '/photo.png?ai=1' },
       headers: { accept: 'image/avif,image/webp,*/*' },
       query: { ai: '1' },
       log: {
@@ -886,16 +834,18 @@ describe('pipeline - coalesced request disconnect handling', () => {
       },
     }
 
-    const pLeader = processPayload(leaderReq as never, createMockReply() as never, inputBuffer, { options, inFlight })
-    const pFollower = processPayload(followerReq as never, createMockReply() as never, inputBuffer, { options, inFlight })
+    const leaderReply = createMockReply()
+    const followerReply = createMockReply()
+    const pLeader = processPayload(leaderReq as never, leaderReply as never, inputBuffer, { options, inFlight })
+    const pFollower = processPayload(followerReq as never, followerReply as never, inputBuffer, { options, inFlight })
 
     await vi.waitFor(() => {
       expect(removeBackgroundMock).toHaveBeenCalledTimes(1)
     })
 
     // Leader disconnects while follower is still waiting
-    leaderRaw.destroyed = true
-    leaderRaw.emit('close')
+    leaderReply.raw.destroyed = true
+    leaderReply.raw.emit('close')
 
     expect(capturedSignal?.aborted).toBe(false)
 
@@ -921,19 +871,8 @@ describe('pipeline - coalesced request disconnect handling', () => {
       return rembgDeferred.promise
     })
 
-    const leaderRaw = Object.assign(new EventEmitter(), {
-      url: '/photo.png?ai=1',
-      destroyed: false,
-      complete: true,
-    })
-    const followerRaw = Object.assign(new EventEmitter(), {
-      url: '/photo.png?ai=1',
-      destroyed: false,
-      complete: true,
-    })
-
     const leaderReq = {
-      raw: leaderRaw,
+      raw: { url: '/photo.png?ai=1' },
       headers: { accept: 'image/avif,image/webp,*/*' },
       query: { ai: '1' },
       log: {
@@ -943,7 +882,7 @@ describe('pipeline - coalesced request disconnect handling', () => {
       },
     }
     const followerReq = {
-      raw: followerRaw,
+      raw: { url: '/photo.png?ai=1' },
       headers: { accept: 'image/avif,image/webp,*/*' },
       query: { ai: '1' },
       log: {
@@ -953,20 +892,21 @@ describe('pipeline - coalesced request disconnect handling', () => {
       },
     }
 
-    const pLeader = processPayload(leaderReq as never, createMockReply() as never, inputBuffer, { options, inFlight })
-    const pFollower = processPayload(followerReq as never, createMockReply() as never, inputBuffer, { options, inFlight })
+    const leaderReply = createMockReply()
+    const followerReply = createMockReply()
+    const pLeader = processPayload(leaderReq as never, leaderReply as never, inputBuffer, { options, inFlight })
+    const pFollower = processPayload(followerReq as never, followerReply as never, inputBuffer, { options, inFlight })
 
     await vi.waitFor(() => {
       expect(removeBackgroundMock).toHaveBeenCalledTimes(1)
     })
 
-    leaderRaw.destroyed = true
-    leaderRaw.emit('close')
-    leaderRaw.emit('close')
+    leaderReply.raw.destroyed = true
+    leaderReply.raw.emit('close')
     expect(capturedSignal?.aborted).toBe(false)
 
-    followerRaw.destroyed = true
-    followerRaw.emit('close')
+    followerReply.raw.destroyed = true
+    followerReply.raw.emit('close')
     expect(capturedSignal?.aborted).toBe(true)
 
     const abortErr = new Error('The operation was aborted')
@@ -995,6 +935,7 @@ describe('pipeline - Vary and Cache-Control on fallback paths', () => {
     ])
 
     return {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       code: vi.fn().mockReturnThis(),
       header: vi.fn((key: string, val: unknown) => {
         headers.set(key.toLowerCase(), val)
@@ -1116,6 +1057,7 @@ describe('pipeline - input limit handling and Content-Length short-circuit', () 
     }
 
     return {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       code: vi.fn().mockReturnThis(),
       header: vi.fn((key: string, val: unknown) => {
         headers.set(key.toLowerCase(), val)
@@ -1264,6 +1206,7 @@ describe('pipeline - size regression fallback', () => {
     ])
 
     return {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       code: vi.fn().mockReturnThis(),
       header: vi.fn((key: string, val: unknown) => {
         headers.set(key.toLowerCase(), val)
@@ -1561,6 +1504,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       ['etag', '"upstream-1"'],
     ])
     const reply1 = {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       statusCode: 200,
       code: vi.fn().mockReturnThis(),
       header: vi.fn((k: string, v: unknown) => headers1.set(k.toLowerCase(), v)),
@@ -1590,6 +1534,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       ['etag', '"upstream-1"'],
     ])
     const reply2 = {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       statusCode: 200,
       code: vi.fn((status: number) => {
         reply2.statusCode = status
@@ -1641,6 +1586,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       ['content-type', 'image/jpeg'],
     ])
     const reply1 = {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       header: vi.fn((k: string, v: unknown) => headers1.set(k.toLowerCase(), v)),
       getHeader: vi.fn((k: string) => headers1.get(k.toLowerCase())),
       removeHeader: vi.fn((k: string) => headers1.delete(k.toLowerCase())),
@@ -1649,6 +1595,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
       ['content-type', 'image/jpeg'],
     ])
     const reply2 = {
+      raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
       header: vi.fn((k: string, v: unknown) => headers2.set(k.toLowerCase(), v)),
       getHeader: vi.fn((k: string) => headers2.get(k.toLowerCase())),
       removeHeader: vi.fn((k: string) => headers2.delete(k.toLowerCase())),
@@ -1701,6 +1648,7 @@ describe('pipeline - post-transform ETag 304 on HEAD', () => {
         ['content-type', contentType],
       ])
       return {
+        raw: Object.assign(new EventEmitter(), { writableFinished: false, destroyed: false }),
         statusCode: 200,
         code: vi.fn().mockReturnThis(),
         header: vi.fn((k: string, v: unknown) => headers.set(k.toLowerCase(), v)),
