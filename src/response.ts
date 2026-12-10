@@ -105,11 +105,17 @@ interface EncodedReplyInput {
 function sendEncodedReply(input: EncodedReplyInput): Buffer | Readable {
   const { request, reply, output, format, quality, inputLength, derivedEtag, isHead } = input
   const inputType = String(reply.getHeader('Content-Type') ?? '')
-  const reduction = inputLength > 0
+  const reductionPct = inputLength > 0
     ? Math.round((1 - output.length / inputLength) * 100)
     : 0
   request.log.info(
-    `Input: ${inputType}, Output: ${format.contentType}, Quality: ${String(quality ?? '')}, Reduction: ${reduction}%`,
+    {
+      inputType,
+      outputType: format.contentType,
+      quality,
+      reductionPct,
+    },
+    'image transformed',
   )
 
   reply.header('Content-Type', format.contentType)

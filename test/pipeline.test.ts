@@ -286,7 +286,15 @@ describe('pipeline - 304 Not Modified short-circuit', () => {
     }
     const result = await processPayload(request as never, reply as never, inputBuffer, options)
     expect(result).toBe(encodedBuffer)
-    expect(request.log.info).toHaveBeenCalledWith(expect.stringContaining('Quality: ,'))
+    expect(request.log.info).toHaveBeenCalledWith(
+      {
+        inputType: '',
+        outputType: 'image/avif',
+        quality: undefined,
+        reductionPct: 59,
+      },
+      'image transformed',
+    )
   })
 })
 

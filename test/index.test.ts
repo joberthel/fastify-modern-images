@@ -211,7 +211,10 @@ describe('fastifyModernImages unit tests - passthrough and input', () => {
     })
     const output = await onSend(request, createReply(), sampleJpeg) as Buffer
     const expectedReduction = Math.round((1 - output.length / sampleJpeg.length) * 100)
-    expect(request.log.info).toHaveBeenCalledWith(expect.stringContaining(`Reduction: ${expectedReduction}%`))
+    expect(request.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ reductionPct: expectedReduction }),
+      'image transformed',
+    )
   })
 
   it('logs error and falls back to original buffer when removeBackground rejects', async () => {
@@ -250,7 +253,15 @@ describe('fastifyModernImages unit tests - passthrough and input', () => {
       aiModel: undefined,
       isHead: false,
     })
-    expect(request.log.info).toHaveBeenCalledWith(expect.stringContaining('Reduction: 0%'))
+    expect(request.log.info).toHaveBeenCalledWith(
+      {
+        inputType: 'image/jpeg',
+        outputType: 'image/webp',
+        quality: 84,
+        reductionPct: 0,
+      },
+      'image transformed',
+    )
   })
 
   it('ignores non-string ai/a query values (e.g. array pollution) when rembg is enabled', async () => {
